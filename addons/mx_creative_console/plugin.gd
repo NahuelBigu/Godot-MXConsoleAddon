@@ -9,6 +9,7 @@ const _MxBridgeService := preload("res://addons/mx_creative_console/core/mx_brid
 const _MxEditorSnapStateHelperLoad := preload("res://addons/mx_creative_console/core/mx_editor_snap_state_helper.gd")
 const _MxContextBus := preload("res://addons/mx_creative_console/core/mx_context_bus.gd")
 const _MxEditorRunHelper := preload("res://addons/mx_creative_console/core/mx_editor_run_helper.gd")
+const _GameView := preload("res://addons/mx_creative_console/core/mx_game_view_helper.gd")
 const _MxEditorShortcutHelperLoad := preload("res://addons/mx_creative_console/core/mx_editor_shortcut_helper.gd")
 const _MxEditorPluginHostLoad := preload("res://addons/mx_creative_console/core/mx_editor_plugin_host.gd")
 const _MxEditorViewport3dHelperLoad := preload("res://addons/mx_creative_console/core/mx_editor_viewport_3d_helper.gd")
@@ -27,8 +28,15 @@ const ScriptProviderScript: Script = preload("res://addons/mx_creative_console/p
 const DebugProviderScript: Script = preload("res://addons/mx_creative_console/providers/debug_provider.gd")
 ## Side-effect preload: registers [class_name MXAnimationProvider] before [method _enter_tree] uses it.
 const AnimationProviderScript: Script = preload("res://addons/mx_creative_console/providers/animation_provider.gd")
+const InputMapProviderScript := preload("res://addons/mx_creative_console/providers/input_map_provider.gd")
+const InputDebuggerPluginScript: Script = preload("res://addons/mx_creative_console/core/mx_input_debugger_plugin.gd")
 
 var _bus: RefCounted
+## Forwards InputMap actions to the running game (InputMap gamepad).
+var _input_debugger: EditorDebuggerPlugin
+var _last_input_ack := ""
+var _last_perf_seq := -1
+var _last_perf_live := false
 var _bridge_service: Node
 
 ## ── Timers ──────────────────────────────────────────────────────────────────
@@ -41,6 +49,9 @@ var _focused_inspector_prop: Dictionary = {}
 var _connected_inspectors: Array = []
 ## Change detection: avoid writing a new snapshot if nothing changed
 var _last_ctx_hash: int = 0
+var _refresh_pending := false
+var _refresh_requires_full := false
+var _last_published_context: Dictionary = {}
 ## Track play state transitions to trigger immediate refresh
 var _last_is_playing: bool = false
 ## Track selected node paths for change detection
@@ -128,6 +139,13 @@ func _enter_tree() -> void:
 	_bus.register_provider(ScriptProviderScript.new())
 	_bus.register_provider(SceneTreeProviderScript.new())
 	_bus.register_provider(AnimationProviderScript.new())
+	_bus.register_provider(InputMapProviderScript.new())
+
+	# ── InputMap gamepad: debugger channel (editor side) + autoload (game side) ──
+	_input_debugger = InputDebuggerPluginScript.new() as EditorDebuggerPlugin
+	add_debugger_plugin(_input_debugger)
+	InputMapProviderScript.debugger_plugin = _input_debugger
+	_ensure_input_runtime_autoload()
 
 	_bridge_service = _MxBridgeService.new()
 	add_child(_bridge_service)
@@ -181,8 +199,23 @@ func _exit_tree() -> void:
 	_disconnect_all_inspectors()
 	if main_screen_changed.is_connected(_on_main_screen_changed):
 		main_screen_changed.disconnect(_on_main_screen_changed)
+	if _input_debugger:
+		remove_debugger_plugin(_input_debugger)
+		InputMapProviderScript.debugger_plugin = null
+		_input_debugger = null
 	_bus = null
 	MXEditorPluginHost.instance = null
+
+
+## Game-side receiver for the InputMap gamepad. Only active in debug runs launched from the editor.
+func _ensure_input_runtime_autoload() -> void:
+	if not ProjectSettings.has_setting("autoload/" + InputMapProviderScript.AUTOLOAD_NAME):
+		add_autoload_singleton(InputMapProviderScript.AUTOLOAD_NAME, InputMapProviderScript.AUTOLOAD_PATH)
+
+
+func _disable_plugin() -> void:
+	if ProjectSettings.has_setting("autoload/" + InputMapProviderScript.AUTOLOAD_NAME):
+		remove_autoload_singleton(InputMapProviderScript.AUTOLOAD_NAME)
 
 
 
@@ -202,6 +235,7 @@ func _on_main_screen_changed(screen_name: String) -> void:
 
 ## Project → Project Settings (layer names, etc.): poll does not see these edits.
 func _on_project_settings_changed() -> void:
+	InputMapProviderScript.invalidate()
 	_force_refresh()
 
 
@@ -228,11 +262,8 @@ func _on_context_poll() -> void:
 		changed = true
 		if playing:
 			_last_runtime_paused = _MxEditorRunHelper.get_runtime_paused(ei)
-			_last_playing_time_scale = Engine.time_scale
-			if Engine.has_method("get_effective_time_scale"):
-				_last_playing_effective_time_scale = float(Engine.call("get_effective_time_scale"))
-			else:
-				_last_playing_effective_time_scale = _last_playing_time_scale
+			_last_playing_time_scale = _GameView.runtime_time_scale(ei)
+			_last_playing_effective_time_scale = _last_playing_time_scale
 		else:
 			_last_playing_time_scale = -1.0
 			_last_playing_effective_time_scale = -1.0
@@ -348,21 +379,16 @@ func _on_context_poll() -> void:
 	if not tracked_vi:
 		_last_vi_layers = -1
 
-	# ── Run bar: pause / Engine.time_scale (+ effective scale when API exists, e.g. Game tab debugger speed)
+	# ── Running game: Suspend / Run Bar pause + Game tab speed preset (reaches separate-window runs)
 	if playing:
 		var paused_now := _MxEditorRunHelper.get_runtime_paused(ei)
 		if paused_now != _last_runtime_paused:
 			_last_runtime_paused = paused_now
 			changed = true
-		var ts := Engine.time_scale
+		var ts := _GameView.runtime_time_scale(ei)
 		if not is_equal_approx(ts, _last_playing_time_scale):
 			_last_playing_time_scale = ts
-			changed = true
-		var ts_eff := ts
-		if Engine.has_method("get_effective_time_scale"):
-			ts_eff = float(Engine.call("get_effective_time_scale"))
-		if not is_equal_approx(ts_eff, _last_playing_effective_time_scale):
-			_last_playing_effective_time_scale = ts_eff
+			_last_playing_effective_time_scale = ts
 			changed = true
 
 	# ── TileMap: tool, layer, toolbar (eraser/picker/random...), scatter ─
@@ -430,13 +456,37 @@ func _on_context_poll() -> void:
 		_last_spatial_snap = sp
 		changed = true
 
+	# ── InputMap gamepad: acknowledgement from the running game ─────────────
+	var ack := InputMapProviderScript.last_ack()
+	if ack != _last_input_ack:
+		_last_input_ack = ack
+		changed = true
+
+	# ── Live performance metrics (game pushes ~2/s; also catch the moment they go stale) ──
+	var pseq := InputMapProviderScript.perf_seq()
+	var plive := not InputMapProviderScript.live_perf().is_empty()
+	if pseq != _last_perf_seq or plive != _last_perf_live:
+		_last_perf_seq = pseq
+		_last_perf_live = plive
+		changed = true
+
 	if changed:
 		_refresh_context_impl()
 
 
 ## Force an immediate context refresh (used on selection/tab changes)
-func _force_refresh() -> void:
-	call_deferred("_refresh_context_impl")
+func _force_refresh(full_ui_poll: bool = true) -> void:
+	_refresh_requires_full = _refresh_requires_full or full_ui_poll
+	if _refresh_pending:
+		return
+	_refresh_pending = true
+	call_deferred("_run_pending_refresh")
+
+func _run_pending_refresh() -> void:
+	var full := _refresh_requires_full
+	_refresh_requires_full = false
+	_refresh_pending = false
+	_refresh_context_impl(full)
 
 
 ## Returns true when tilemap tracking was dirty and needed to be cleared.
@@ -544,16 +594,25 @@ func _tm_toolbar_signature(tb: Variant) -> String:
 	return acc
 
 
-func _refresh_context_impl() -> void:
+func _refresh_context_impl(full_ui_poll: bool = true) -> void:
+	_refresh_pending = false
 	if _bus == null:
 		return
 	var ei := _ei()
-	var ctx: Dictionary = _bus.build_context(ei, _main_screen)
+	var ctx: Dictionary = _bus.build_context(ei, _main_screen, full_ui_poll)
 	ctx["focused_inspector_prop"] = _focused_inspector_prop
+	if not full_ui_poll:
+		if _last_published_context.is_empty() or _MxBridge.context_identity(ctx) != _MxBridge.context_identity(_last_published_context):
+			ctx = _bus.build_context(ei, _main_screen, true)
+			ctx["focused_inspector_prop"] = _focused_inspector_prop
+		else:
+			for key in ["tilemap_snapshot", "animation_snapshot", "canvas_smart_snap_active", "canvas_grid_snap_active", "spatial_snap_active"]:
+				ctx[key] = _last_published_context.get(key)
+	_last_published_context = ctx
 	var options: Array = _bus.collect_options(ctx)
 
 	# ── Write only if something changed (hash comparison) ────────────────
-	var ctx_hash := _compute_ctx_hash(ctx, options)
+	var ctx_hash := hash([_compute_ctx_hash(ctx, options), _MxBridge.context_identity(ctx), options])
 	if ctx_hash != _last_ctx_hash:
 		_last_ctx_hash = ctx_hash
 		_MxBridge.write_snapshot(ctx, options)
@@ -619,6 +678,10 @@ func _compute_ctx_hash(ctx: Dictionary, options: Array) -> int:
 	h = h * 31 + hash(ctx.get("is_playing", false))
 	h = h * 31 + hash(ctx.get("runtime_paused", false))
 	h = h * 31 + hash(ctx.get("engine_time_scale", 1.0))
+	h = h * 31 + hash(ctx.get("input_actions", []))
+	h = h * 31 + hash(bool(ctx.get("input_runtime_ready", false)))
+	h = h * 31 + hash(str(ctx.get("input_last_ack", "")))
+	h = h * 31 + hash(str(ctx.get("perf", {})))
 	h = h * 31 + hash(ctx.get("runtime_time_scale_effective", ctx.get("engine_time_scale", 1.0)))
 	h = h * 31 + hash(ctx.get("has_node3d", false))
 	h = h * 31 + hash(ctx.get("has_node2d", false))
@@ -699,6 +762,8 @@ func _compute_ctx_hash(ctx: Dictionary, options: Array) -> int:
 		h = h * 31 + hash(int(anim_snap.get("loop_mode", 0)))
 		h = h * 31 + hash(int(anim_snap.get("track_count", 0)))
 		h = h * 31 + hash(int(anim_snap.get("selected_track", 0)))
+		h = h * 31 + hash(bool(anim_snap.get("key_at_cursor", false)))
+		h = h * 31 + hash(int(anim_snap.get("selected_track_keys", 0)))
 		h = h * 31 + hash(anim_snap.get("animation_names", []))
 		h = h * 31 + hash(float(anim_snap.get("position", 0.0)))
 	else:
@@ -722,4 +787,12 @@ func _on_poll_bridge_events() -> void:
 			needs_refresh = true
 			break
 	if needs_refresh:
-		_force_refresh()
+		var full := false
+		for event in events:
+			var id := str(event.get("id", ""))
+			if not (id.begins_with("mx.transform.") or id.begins_with("mx.particles.") or id == "mx.inspector.focused_prop"):
+				full = true
+		_force_refresh(full)
+
+
+

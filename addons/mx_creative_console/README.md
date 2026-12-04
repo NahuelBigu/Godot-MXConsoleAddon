@@ -19,7 +19,8 @@ The integration is highly context-aware. Depending on what you are doing in Godo
 - 📐 **Node Transform Control:** Control `Position`, `Rotation`, and `Scale` exclusively through tactile dials for both `Node2D` and `Node3D`. Supports infinite 3D rotations without hard clamps.
 - 🎛️ **Live Inspector Control:** Focus on any numeric property (float/int ranges) in the Inspector. The hardware dials instantly lock onto that property and read the engine's exact mathematical bounds and steps for perfect manipulation.
 - 🗺️ **TileMap Mastery:** Pick, erase, draw lines, or change Paint layers instantly via tactile buttons. Control Random Scatter with a dial exactly perfectly.
-- 🎬 **Animation Scrubbing:** When working on an `AnimationPlayer`, your dials become a physical timeline scrubber. Buttons become immediate Play, Pause, and loop-toggles.
+- 🎬 **Animation Editing:** Scrub the timeline frame by frame, move between tracks (synced with the Animation panel rows), jump between keys, and insert, update or delete keys from the buttons. Works with Skeleton3D bones and blend shapes.
+- 🎮 **Running Game:** Change the game speed (1/16× … 16×), pause it, fire InputMap actions as a gamepad, and watch live performance metrics (FPS, frame time, memory, draw calls) on the console screen.
 - 🛠️ **Deep Editor Workflow:** Shortcuts to attach scripts, toggle 3D View grids, manipulate snapping environments, run/pause the game, and traverse Undo/Redo history.
 
 ---
@@ -27,7 +28,7 @@ The integration is highly context-aware. Depending on what you are doing in Godo
 ## 📦 Installation
 
 1. **Download this Godot Plugin:**
-  Copy the `addons/mx_creative_console` folder into the `addons/` directory of your Godot 4.x project.
+  Copy the `addons/mx_creative_console` folder into the `addons/` directory of your Godot 4.6+ project.
    *(Path should look like: `res://addons/mx_creative_console/plugin.gd`)*
    Do not place it in `res://Plugins/` (or rename the `addons` folder): the addon resolves its scripts from the exact path above.
 2. **Enable the Plugin:**

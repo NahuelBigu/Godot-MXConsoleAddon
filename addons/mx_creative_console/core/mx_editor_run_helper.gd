@@ -9,15 +9,35 @@ extends RefCounted
 const PAUSE_SCENE_ACTION := "editor/pause_scene"
 
 
+const _GameView := preload("res://addons/mx_creative_console/core/mx_game_view_helper.gd")
+
+
+## Paused = Game tab "Suspend" (SceneTree pause in the running game) or Run Bar debugger break.
 static func get_runtime_paused(editor: EditorInterface) -> bool:
+	if _GameView.get_suspended(editor):
+		return true
+	return _get_run_bar_paused(editor)
+
+
+static func _get_run_bar_paused(editor: EditorInterface) -> bool:
 	var b := _find_editor_pause_button(editor)
 	if b != null:
 		return b.button_pressed
 	return false
 
 
+## Prefers the Game tab Suspend toggle (works for embedded and separate-window runs, keeps the game interactive).
+## Falls back to the Run Bar pause (debugger break) when the Game tab is unavailable.
 static func set_runtime_paused(editor: EditorInterface, paused: bool) -> void:
-	if get_runtime_paused(editor) == paused:
+	if _GameView.set_suspended(editor, paused):
+		if not paused and _get_run_bar_paused(editor):
+			_set_run_bar_paused(editor, false)
+		return
+	_set_run_bar_paused(editor, paused)
+
+
+static func _set_run_bar_paused(editor: EditorInterface, paused: bool) -> void:
+	if _get_run_bar_paused(editor) == paused:
 		return
 	if _trigger_pause_scene_action(editor):
 		return

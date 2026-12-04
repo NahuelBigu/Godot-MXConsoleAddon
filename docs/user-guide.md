@@ -37,14 +37,33 @@ The dials and buttons on your hardware will change depending on exactly what you
   - Dial dynamically adjusts your Scatter Density without needing to locate it deep in the Godot inspector.
   - Layers can be swapped directly via hardware buttons.
 
-### 4. 🎬 Animation Scrubbing
+### 4. 🎬 Animation (play and edit)
 
-- **Trigger:** Select an `AnimationPlayer` node and focus the Animation timeline panel.
-- **Dial / Button Interactions:**
-  - Dial becomes a live timeline scrubber. Twisting scrubs time proportionally to the exact animation step length.
-  - Buttons physically Play and Pause the timeline.
+- **Trigger:** Open the Animation panel and pick an animation that has tracks. Any node can stay selected: the controls follow the player shown in the Animation panel.
+- **Dial:** scrubs the timeline one frame per click (faster when spun). If a numeric Inspector property is focused, the dial edits that property instead.
+- **Playback keys:** Play/Pause, Stop, step one frame back/forward, go to start/end, loop mode, reverse, animation list.
+- **Editing keys:**
+  - **▲ / ▼ Track:** select the previous/next track. The key shows the track (bone or property, type, n/total) and the row is highlighted in the Animation panel. Clicking a row in Godot updates the selection too.
+  - **◄ Key / Key ►:** move the cursor to the previous/next key of the selected track.
+  - **Insert Key:** stores the current value (bone pose, blend shape or property) at the cursor; if a key already exists there it is updated. Undo with Ctrl+Z.
+  - **Delete Key:** removes the selected track's key under the cursor (dimmed when there is none).
+- **Imported animations:** Godot does not save edits to animations that belong to an imported scene (glTF/FBX). Save the animation as its own resource first.
 
-### 5. 🛠️ General Workflow Tools
+### 4b. 📈 Performance (running game)
+
+- The *Game - Performance (live)* key shows FPS, frame time, memory and an FPS sparkline while the game runs. Press it for the detail page: process/physics time, static and video memory, objects, nodes, orphans, draw calls, primitives and active physics bodies.
+
+### 5. 🎮 Running Game (speed, pause, InputMap gamepad)
+
+- **Trigger:** Run the project (embedded or in a separate window).
+- **Speed dial:** steps through the Game tab speed presets (1/16× … 1× … 16×). It drives the Game tab's own speed menu, so the change reaches the game process. *Reset* returns to 1×.
+- **Pause / resume:** toggles the Game tab **Suspend** button (SceneTree pause, the game stays interactive). It falls back to the Run Bar pause (F7) if the Game tab is unavailable.
+- **Input actions (gamepad):** the *Game - Input actions (gamepad)* button opens every InputMap action of the project (custom actions first, then the useful `ui_*` ones). Pressing one fires it in the running game.
+  - Default is a **tap** (press, automatic release after 0.12 s).
+  - **Hold: ON** latches actions: each press holds or releases it (the key turns green while held). **Release all** lets go of everything.
+  - Enabling the addon registers an `MXInputRuntime` autoload. It only listens in debug runs launched from the editor and is removed when the addon is disabled.
+
+### 6. 🛠️ General Workflow Tools
 
 No matter your context, globally useful Godot utilities are always available on the device pads, such as:
 

@@ -1,6 +1,8 @@
 extends MXOptionProvider
 ## GPU/CPU particles (2D & 3D). Amount ratio is only offered for GPUParticles2D/3D.
 
+const _GestureUndo := preload("res://addons/mx_creative_console/core/mx_gesture_undo.gd")
+
 const ID_EMITTING := "mx.particles.emitting"
 const ID_AMOUNT := "mx.particles.amount"
 const ID_AMOUNT_RATIO := "mx.particles.amount_ratio"
@@ -64,38 +66,38 @@ func apply_event(
 	match id:
 		ID_EMITTING:
 			if kind == "set_bool":
-				_set_prop(node, "emitting", bool(event.get("value", false)), undo)
+				_set_prop(node, "emitting", bool(event.get("value", false)), undo, event)
 				return true
 		ID_ONE_SHOT:
 			if kind == "set_bool":
-				_set_prop(node, "one_shot", bool(event.get("value", false)), undo)
+				_set_prop(node, "one_shot", bool(event.get("value", false)), undo, event)
 				return true
 		ID_AMOUNT:
 			if kind == "set_float" or kind == "set_int":
-				_set_prop(node, "amount", int(event.get("value", 8)), undo)
+				_set_prop(node, "amount", int(event.get("value", 8)), undo, event)
 				return true
 		ID_AMOUNT_RATIO:
 			if not _supports_amount_ratio(node):
 				return false
 			if kind == "set_float":
-				_set_prop(node, "amount_ratio", float(event.get("value", 1.0)), undo)
+				_set_prop(node, "amount_ratio", float(event.get("value", 1.0)), undo, event)
 				return true
 		ID_LIFETIME:
 			if kind == "set_float":
-				var lt := clampf(float(event.get("value", 1.0)), 0.01, 600.0)
-				_set_prop(node, "lifetime", lt, undo)
+				var lt := float(event.get("value", 1.0))
+				_set_prop(node, "lifetime", lt, undo, event)
 				return true
 		ID_SPEED_SCALE:
 			if kind == "set_float":
-				_set_prop(node, "speed_scale", float(event.get("value", 1.0)), undo)
+				_set_prop(node, "speed_scale", float(event.get("value", 1.0)), undo, event)
 				return true
 		ID_EXPLOSIVENESS:
 			if kind == "set_float":
-				_set_prop(node, "explosiveness", float(event.get("value", 0.0)), undo)
+				_set_prop(node, "explosiveness", float(event.get("value", 0.0)), undo, event)
 				return true
 		ID_RANDOMNESS:
 			if kind == "set_float":
-				_set_prop(node, "randomness", float(event.get("value", 0.0)), undo)
+				_set_prop(node, "randomness", float(event.get("value", 0.0)), undo, event)
 				return true
 		ID_RESTART:
 			if kind == "trigger":
@@ -104,9 +106,18 @@ func apply_event(
 	return false
 
 
-func _set_prop(node: Node, prop: String, value: Variant, undo: EditorUndoRedoManager) -> void:
+func _set_prop(node: Node, prop: String, value: Variant, undo: EditorUndoRedoManager, event: Dictionary) -> void:
 	var old = node.get(prop)
-	undo.create_action("MX Console: %s" % prop)
+	if bool(event.get("relative", false)):
+		value = float(old) + float(value)
+	match prop:
+		"amount": value = clampi(int(round(float(value))), 1, 10000)
+		"lifetime": value = snappedf(clampf(float(value), 0.01, 600.0), 0.01)
+		"speed_scale": value = snappedf(clampf(float(value), 0.0, 64.0), 0.05)
+		"amount_ratio", "explosiveness", "randomness":
+			value = snappedf(clampf(float(value), 0.0, 1.0), 0.01)
+	_GestureUndo.begin(undo, event, node, "MX Console: %s" % prop)
 	undo.add_do_property(node, prop, value)
 	undo.add_undo_property(node, prop, old)
-	undo.commit_action()
+	_GestureUndo.commit(undo)
+

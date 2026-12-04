@@ -132,11 +132,24 @@ static func _sanitize_animation_snapshot(d: Dictionary) -> Dictionary:
 		"track_count": int(d.get("track_count", 0)),
 		"selected_track": int(d.get("selected_track", -1)),
 		"track_names": _sanitize_string_array(d.get("track_names", [])),
+		"track_types": _sanitize_string_array(d.get("track_types", [])),
+		"selected_track_keys": int(d.get("selected_track_keys", 0)),
+		"key_at_cursor": bool(d.get("key_at_cursor", false)),
 		"animation_names": _sanitize_string_array(d.get("animation_names", [])),
 	}
 
 
 ## Context subset safe to serialize (no Node references).
+## Live game metrics → { key: float } (rounded so the JSON stays short). Empty when the game is not reporting.
+static func _sanitize_perf(p: Variant) -> Dictionary:
+	var out := {}
+	if typeof(p) != TYPE_DICTIONARY:
+		return out
+	for k in (p as Dictionary).keys():
+		out[str(k)] = snappedf(float(p[k]), 0.01)
+	return out
+
+
 static func sanitize_context(context: Dictionary) -> Dictionary:
 	var paths: Array = []
 	for p in context.get("selected_paths", []):
@@ -163,6 +176,10 @@ static func sanitize_context(context: Dictionary) -> Dictionary:
 		"runtime_time_scale_effective": float(
 			context.get("runtime_time_scale_effective", context.get("engine_time_scale", 1.0))
 		),
+		"input_actions": Array(context.get("input_actions", [])).map(func(a): return str(a)),
+		"input_runtime_ready": bool(context.get("input_runtime_ready", false)),
+		"input_last_ack": str(context.get("input_last_ack", "")),
+		"perf": _sanitize_perf(context.get("perf", {})),
 		"has_node3d": bool(context.get("has_node3d", false)),
 		"has_node2d": bool(context.get("has_node2d", false)),
 		"has_particles": bool(context.get("has_particles", false)),
@@ -192,7 +209,8 @@ static func sanitize_context(context: Dictionary) -> Dictionary:
 
 static func write_snapshot(context: Dictionary, options: Array) -> void:
 	var payload := {
-		"schema": 2,
+		"schema": 3,
+		"context_token": context_identity(context),
 		"timestamp_unix": Time.get_unix_time_from_system(),
 		"context": sanitize_context(context),
 		"options": options,
@@ -209,3 +227,16 @@ static func read_and_clear_events() -> Array:
 		if not from_http.is_empty():
 			return from_http
 	return []
+
+
+## Identity includes object instance IDs, so a replacement node at the same path is a new target.
+static func context_identity(context: Dictionary) -> String:
+	var ids: Array = []
+	for node in context.get("selected_nodes", []):
+		if is_instance_valid(node):
+			ids.append(node.get_instance_id())
+	var fp: Dictionary = context.get("focused_inspector_prop", {})
+	var object: Object = fp.get("object")
+	var focused_id := object.get_instance_id() if is_instance_valid(object) else 0
+	return JSON.stringify([context.get("scene_path", ""), context.get("main_screen", ""),
+		ids, focused_id, fp.get("property", "")]).sha256_text()

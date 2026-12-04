@@ -2,6 +2,8 @@ extends MXOptionProvider
 ## Selected Node3D or Node2D: visibility, uniform scale, position, rotation (degrees) for MX console / bridge.
 ## Node3D takes priority when both appear in the selection.
 
+const _GestureUndo := preload("res://addons/mx_creative_console/core/mx_gesture_undo.gd")
+
 const ID_VISIBLE := "mx.transform.visible"
 const ID_SCALE := "mx.transform.scale_uniform"
 const ID_POS_X := "mx.transform.position_x"
@@ -100,10 +102,10 @@ func _apply_to_node3d(event: Dictionary, node: Node3D, ur: EditorUndoRedoManager
 			if kind == "set_bool":
 				var v := bool(event.get("value", false))
 				var old: bool = node.visible
-				ur.create_action("MX Console: Visible")
+				_GestureUndo.begin(ur, event, node, "MX Console: Visible")
 				ur.add_do_property(node, "visible", v)
 				ur.add_undo_property(node, "visible", old)
-				ur.commit_action()
+				_GestureUndo.commit(ur)
 				return true
 		ID_SCALE:
 			if kind == "set_float":
@@ -112,10 +114,10 @@ func _apply_to_node3d(event: Dictionary, node: Node3D, ur: EditorUndoRedoManager
 				var old: Vector3 = node.scale
 				if is_rel: v += (old.x + old.y + old.z) / 3.0
 				var new_s := Vector3(v, v, v)
-				ur.create_action("MX Console: Scale")
+				_GestureUndo.begin(ur, event, node, "MX Console: Scale")
 				ur.add_do_property(node, "scale", new_s)
 				ur.add_undo_property(node, "scale", old)
-				ur.commit_action()
+				_GestureUndo.commit(ur)
 				return true
 		ID_POS_X:
 			if kind == "set_float":
@@ -123,10 +125,10 @@ func _apply_to_node3d(event: Dictionary, node: Node3D, ur: EditorUndoRedoManager
 				var v := float(event.get("value", 0.0))
 				var old: Vector3 = node.position
 				var new_p := Vector3(old.x + v if is_rel else v, old.y, old.z)
-				ur.create_action("MX Console: Position X")
+				_GestureUndo.begin(ur, event, node, "MX Console: Position X")
 				ur.add_do_property(node, "position", new_p)
 				ur.add_undo_property(node, "position", old)
-				ur.commit_action()
+				_GestureUndo.commit(ur)
 				return true
 		ID_POS_Y:
 			if kind == "set_float":
@@ -134,10 +136,10 @@ func _apply_to_node3d(event: Dictionary, node: Node3D, ur: EditorUndoRedoManager
 				var v := float(event.get("value", 0.0))
 				var old: Vector3 = node.position
 				var new_p := Vector3(old.x, old.y + v if is_rel else v, old.z)
-				ur.create_action("MX Console: Position Y")
+				_GestureUndo.begin(ur, event, node, "MX Console: Position Y")
 				ur.add_do_property(node, "position", new_p)
 				ur.add_undo_property(node, "position", old)
-				ur.commit_action()
+				_GestureUndo.commit(ur)
 				return true
 		ID_POS_Z:
 			if kind == "set_float":
@@ -145,46 +147,46 @@ func _apply_to_node3d(event: Dictionary, node: Node3D, ur: EditorUndoRedoManager
 				var v := float(event.get("value", 0.0))
 				var old: Vector3 = node.position
 				var new_p := Vector3(old.x, old.y, old.z + v if is_rel else v)
-				ur.create_action("MX Console: Position Z")
+				_GestureUndo.begin(ur, event, node, "MX Console: Position Z")
 				ur.add_do_property(node, "position", new_p)
 				ur.add_undo_property(node, "position", old)
-				ur.commit_action()
+				_GestureUndo.commit(ur)
 				return true
 		ID_ROT_X:
 			if kind == "set_float":
 				var is_rel := bool(event.get("relative", false))
 				var deg := float(event.get("value", 0.0))
 				var old: Vector3 = node.rotation
-				var new_rx := clampf(rad_to_deg(old.x) + deg if is_rel else deg, -360.0, 360.0)
+				var new_rx := snappedf(clampf(rad_to_deg(old.x) + deg if is_rel else deg, -360.0, 360.0), 0.0001)
 				var new_r := Vector3(deg_to_rad(new_rx), old.y, old.z)
-				ur.create_action("MX Console: Rotation X")
+				_GestureUndo.begin(ur, event, node, "MX Console: Rotation X")
 				ur.add_do_property(node, "rotation", new_r)
 				ur.add_undo_property(node, "rotation", old)
-				ur.commit_action()
+				_GestureUndo.commit(ur)
 				return true
 		ID_ROT_Y:
 			if kind == "set_float":
 				var is_rel := bool(event.get("relative", false))
 				var deg := float(event.get("value", 0.0))
 				var old: Vector3 = node.rotation
-				var new_ry := clampf(rad_to_deg(old.y) + deg if is_rel else deg, -360.0, 360.0)
+				var new_ry := snappedf(clampf(rad_to_deg(old.y) + deg if is_rel else deg, -360.0, 360.0), 0.0001)
 				var new_r := Vector3(old.x, deg_to_rad(new_ry), old.z)
-				ur.create_action("MX Console: Rotation Y")
+				_GestureUndo.begin(ur, event, node, "MX Console: Rotation Y")
 				ur.add_do_property(node, "rotation", new_r)
 				ur.add_undo_property(node, "rotation", old)
-				ur.commit_action()
+				_GestureUndo.commit(ur)
 				return true
 		ID_ROT_Z:
 			if kind == "set_float":
 				var is_rel := bool(event.get("relative", false))
 				var deg := float(event.get("value", 0.0))
 				var old: Vector3 = node.rotation
-				var new_rz := clampf(rad_to_deg(old.z) + deg if is_rel else deg, -360.0, 360.0)
+				var new_rz := snappedf(clampf(rad_to_deg(old.z) + deg if is_rel else deg, -360.0, 360.0), 0.0001)
 				var new_r := Vector3(old.x, old.y, deg_to_rad(new_rz))
-				ur.create_action("MX Console: Rotation Z")
+				_GestureUndo.begin(ur, event, node, "MX Console: Rotation Z")
 				ur.add_do_property(node, "rotation", new_r)
 				ur.add_undo_property(node, "rotation", old)
-				ur.commit_action()
+				_GestureUndo.commit(ur)
 				return true
 	return false
 
@@ -197,10 +199,10 @@ func _apply_to_node2d(event: Dictionary, node: Node2D, ur: EditorUndoRedoManager
 			if kind == "set_bool":
 				var v := bool(event.get("value", false))
 				var old: bool = node.visible
-				ur.create_action("MX Console: Visible")
+				_GestureUndo.begin(ur, event, node, "MX Console: Visible")
 				ur.add_do_property(node, "visible", v)
 				ur.add_undo_property(node, "visible", old)
-				ur.commit_action()
+				_GestureUndo.commit(ur)
 				return true
 		ID_SCALE:
 			if kind == "set_float":
@@ -209,10 +211,10 @@ func _apply_to_node2d(event: Dictionary, node: Node2D, ur: EditorUndoRedoManager
 				var old: Vector2 = node.scale
 				if is_rel: v += (old.x + old.y) / 2.0
 				var new_s := Vector2(v, v)
-				ur.create_action("MX Console: Scale")
+				_GestureUndo.begin(ur, event, node, "MX Console: Scale")
 				ur.add_do_property(node, "scale", new_s)
 				ur.add_undo_property(node, "scale", old)
-				ur.commit_action()
+				_GestureUndo.commit(ur)
 				return true
 		ID_POS_X:
 			if kind == "set_float":
@@ -220,10 +222,10 @@ func _apply_to_node2d(event: Dictionary, node: Node2D, ur: EditorUndoRedoManager
 				var v := float(event.get("value", 0.0))
 				var old: Vector2 = node.position
 				var new_p := Vector2(old.x + v if is_rel else v, old.y)
-				ur.create_action("MX Console: Position X")
+				_GestureUndo.begin(ur, event, node, "MX Console: Position X")
 				ur.add_do_property(node, "position", new_p)
 				ur.add_undo_property(node, "position", old)
-				ur.commit_action()
+				_GestureUndo.commit(ur)
 				return true
 		ID_POS_Y:
 			if kind == "set_float":
@@ -231,10 +233,10 @@ func _apply_to_node2d(event: Dictionary, node: Node2D, ur: EditorUndoRedoManager
 				var v := float(event.get("value", 0.0))
 				var old: Vector2 = node.position
 				var new_p := Vector2(old.x, old.y + v if is_rel else v)
-				ur.create_action("MX Console: Position Y")
+				_GestureUndo.begin(ur, event, node, "MX Console: Position Y")
 				ur.add_do_property(node, "position", new_p)
 				ur.add_undo_property(node, "position", old)
-				ur.commit_action()
+				_GestureUndo.commit(ur)
 				return true
 		ID_POS_Z, ID_ROT_X, ID_ROT_Y:
 			return false
@@ -243,11 +245,12 @@ func _apply_to_node2d(event: Dictionary, node: Node2D, ur: EditorUndoRedoManager
 				var is_rel := bool(event.get("relative", false))
 				var deg := float(event.get("value", 0.0))
 				var old: float = node.rotation
-				var new_rz := clampf(rad_to_deg(old) + deg if is_rel else deg, -360.0, 360.0)
+				var new_rz := snappedf(clampf(rad_to_deg(old) + deg if is_rel else deg, -360.0, 360.0), 0.0001)
 				var new_r := deg_to_rad(new_rz)
-				ur.create_action("MX Console: Rotation")
+				_GestureUndo.begin(ur, event, node, "MX Console: Rotation")
 				ur.add_do_property(node, "rotation", new_r)
 				ur.add_undo_property(node, "rotation", old)
-				ur.commit_action()
+				_GestureUndo.commit(ur)
 				return true
 	return false
+

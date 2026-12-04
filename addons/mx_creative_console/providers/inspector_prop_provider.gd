@@ -2,6 +2,7 @@ extends MXOptionProvider
 ## Exposes whatever float/int range property is currently focused in the Inspector,
 ## so any property with a slider in Godot can be controlled with a dial — generically.
 
+const _GestureUndo := preload("res://addons/mx_creative_console/core/mx_gesture_undo.gd")
 const ID := "mx.inspector.focused_prop"
 
 
@@ -67,8 +68,9 @@ func apply_event(
 			v = clampf(v, mn, mx)
 	else:
 		v = float(event.get("value", 0.0))
-	undo.create_action("MX Console: %s" % prop)
+	_GestureUndo.begin(undo, event, obj, "MX Console: %s" % prop)
 	undo.add_do_property(obj, prop, v)
 	undo.add_undo_property(obj, prop, old)
-	undo.commit_action()
+	_GestureUndo.commit(undo)
 	return true
+

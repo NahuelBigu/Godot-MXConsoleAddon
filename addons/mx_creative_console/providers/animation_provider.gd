@@ -30,6 +30,16 @@ const ID_TRACK_SELECT  := "mx.anim.track_select"
 const ID_CLIP_SELECT   := "mx.anim.clip_select"
 const ID_STEP_FORWARD  := "mx.anim.step_forward"
 const ID_STEP_BACKWARD := "mx.anim.step_backward"
+const ID_TRACK_PREV    := "mx.anim.track_prev"
+const ID_TRACK_NEXT    := "mx.anim.track_next"
+const ID_KEY_PREV      := "mx.anim.key_prev"
+const ID_KEY_NEXT      := "mx.anim.key_next"
+const ID_DELETE_KEY    := "mx.anim.delete_key"
+
+## Short track-type labels sent to the hardware (index = [enum Animation.TrackType]).
+const TRACK_TYPE_LABELS := ["Value", "Pos", "Rot", "Scale", "Blend", "Method", "Bezier", "Audio", "Anim"]
+## Two keys closer than this (seconds) count as the same time.
+const KEY_TIME_EPS := 0.0005
 
 ## Fallback when [member Animation.step] is 0 (Godot default for new anims is often 1/60 or project FPS).
 const DEFAULT_ANIM_FRAME_STEP := 1.0 / 60.0
@@ -48,6 +58,11 @@ static var _last_known_animation: String = ""
 ## so ap.current_animation_position is unreliable as a base for incremental moves.
 ## We maintain our own value, updated every time _seek_animation is called.
 static var _tracked_position: float = 0.0
+## Animation-panel row (instance id) → track index; rebuilt when the animation or rows change.
+static var _row_cache := {}
+## Player the Animation panel was last driving for us (kept while other nodes are selected).
+static var _last_player_ref: WeakRef = null
+static var _row_cache_sig := ""
 
 
 func _init() -> void:
@@ -61,22 +76,51 @@ func _init() -> void:
 static func _find_animation_player(editor: EditorInterface) -> AnimationPlayer:
 	var from_panel := _get_player_from_editor_panel(editor)
 	if from_panel != null:
-		return from_panel
+		return _remember_player(from_panel)
 	for n in editor.get_selection().get_selected_nodes():
 		if n is AnimationPlayer:
-			return n as AnimationPlayer
+			return _remember_player(n as AnimationPlayer)
 	var scene_root := editor.get_edited_scene_root()
 	for n in editor.get_selection().get_selected_nodes():
 		var p := n.get_parent()
 		while p != null and p != scene_root:
 			if p is AnimationPlayer:
-				return p as AnimationPlayer
+				return _remember_player(p as AnimationPlayer)
 			p = p.get_parent()
 	for n in editor.get_selection().get_selected_nodes():
 		for child in n.get_children():
 			if child is AnimationPlayer:
-				return child as AnimationPlayer
+				return _remember_player(child as AnimationPlayer)
+	return _player_shown_in_panel(editor)
+
+
+## Godot keeps the Animation panel on its player while other nodes (a Skeleton3D, a bone, a mesh…)
+## are selected, so follow the panel while it is visible: last player we used, else the scene's
+## AnimationPlayer whose animations match the panel's animation dropdown.
+static func _player_shown_in_panel(editor: EditorInterface) -> AnimationPlayer:
+	var ae := _get_anim_editor_node(editor)
+	if ae == null or not (ae as CanvasItem).is_visible_in_tree():
+		return null
+	var root := editor.get_edited_scene_root()
+	if root == null:
+		return null
+	var last: Variant = _last_player_ref.get_ref() if _last_player_ref != null else null
+	if last is AnimationPlayer and is_instance_valid(last) and root.is_ancestor_of(last):
+		return last as AnimationPlayer
+	var players: Array = root.find_children("*", "AnimationPlayer", true, false)
+	if root is AnimationPlayer:
+		players.push_front(root)
+	if players.size() == 1:
+		return _remember_player(players[0] as AnimationPlayer)
+	for p in players:
+		if _get_editor_selected_anim(editor, p as AnimationPlayer) != "":
+			return _remember_player(p as AnimationPlayer)
 	return null
+
+
+static func _remember_player(ap: AnimationPlayer) -> AnimationPlayer:
+	_last_player_ref = weakref(ap)
+	return ap
 
 
 static func _get_player_from_editor_panel(editor: EditorInterface) -> AnimationPlayer:
@@ -191,6 +235,7 @@ static func extend_context(editor: EditorInterface, _main_screen: String, _nodes
 	# no animation is assigned to the player — Godot prints engine errors for those.
 	var anim_length: float = 0.0
 	var track_names: Array = []
+	var track_types: Array = []
 	if anim_res != null:
 		loop_mode = anim_res.loop_mode
 		is_loop = loop_mode != Animation.LOOP_NONE
@@ -198,6 +243,12 @@ static func extend_context(editor: EditorInterface, _main_screen: String, _nodes
 		anim_length = anim_res.length
 		for i in range(track_count):
 			track_names.append(str(anim_res.track_get_path(i)))
+			track_types.append(_track_type_label(anim_res.track_get_type(i)))
+		# Follow the row the user clicked in Godot's track list.
+		if full_ui_poll:
+			var focused := _focused_track_index(editor, anim_res)
+			if focused >= 0:
+				_selected_track = focused
 
 	# Time cursor: read from editor SpinBox (tracks manual scrub) + sync bridge tracker.
 	var position: float = _read_editor_timeline_seconds(editor, ap)
@@ -208,6 +259,11 @@ static func extend_context(editor: EditorInterface, _main_screen: String, _nodes
 		anim_step = _animation_frame_step_seconds(anim_res)
 
 	var sel := clampi(_selected_track, 0, max(0, track_count - 1))
+	var key_count := 0
+	var key_at_cursor := false
+	if anim_res != null and track_count > 0:
+		key_count = anim_res.track_get_key_count(sel)
+		key_at_cursor = _key_index_at(anim_res, sel, position) >= 0
 	var snap = null
 	if full_ui_poll:
 		snap = {
@@ -223,6 +279,9 @@ static func extend_context(editor: EditorInterface, _main_screen: String, _nodes
 			"track_count": track_count,
 			"selected_track": sel,
 			"track_names": track_names,
+			"track_types": track_types,
+			"selected_track_keys": key_count,
+			"key_at_cursor": key_at_cursor,
 			"animation_names": ap.get_animation_list(),
 		}
 
@@ -385,13 +444,26 @@ func apply_event(
 				_seek_animation(ap, anim, new_pos, editor)
 				return true
 
+		# Track selection reads the Animation resource directly: events run against a lean
+		# context without animation_snapshot, so its track_count is always 0 here.
 		ID_TRACK_SELECT:
 			if kind == "set_int":
-				var idx := int(event.get("value", 0))
-				var snap_d: Dictionary = context.get("animation_snapshot", {})
-				var track_count := int(snap_d.get("track_count", 0))
-				if track_count > 0:
-					_selected_track = clampi(idx, 0, track_count - 1)
+				_select_track(editor, ap, context, int(event.get("value", 0)))
+				return true
+
+		ID_TRACK_PREV, ID_TRACK_NEXT:
+			if kind == "trigger":
+				_select_track(editor, ap, context, _selected_track + (1 if id == ID_TRACK_NEXT else -1))
+				return true
+
+		ID_KEY_PREV, ID_KEY_NEXT:
+			if kind == "trigger":
+				_jump_to_key(editor, ap, context, id == ID_KEY_NEXT)
+				return true
+
+		ID_DELETE_KEY:
+			if kind == "trigger":
+				_delete_key_at_cursor(ap, context, editor, undo)
 				return true
 
 		ID_CLIP_SELECT:
@@ -402,11 +474,7 @@ func apply_event(
 
 		ID_TRACK_SCROLL:
 			if kind == "set_float" or kind == "set_int":
-				var delta := int(event.get("value", 0.0))
-				var snap_d: Dictionary = context.get("animation_snapshot", {})
-				var track_count := int(snap_d.get("track_count", 0))
-				if track_count > 0:
-					_selected_track = clampi(_selected_track + delta, 0, track_count - 1)
+				_select_track(editor, ap, context, _selected_track + int(event.get("value", 0.0)))
 				return true
 
 		ID_STEP_FORWARD, ID_STEP_BACKWARD:
@@ -565,79 +633,244 @@ func _insert_key_on_track(
 
 	var track_idx   := clampi(_selected_track, 0, track_count - 1)
 	var current_time: float = _read_editor_timeline_seconds(editor, ap)
-
 	var track_type := anim_res.track_get_type(track_idx)
-	var track_path := anim_res.track_get_path(track_idx)
 
-	# Resolve node and property from the track path.
-	# Track paths are relative to ap.root_node (defaults to ".." = AnimationPlayer's parent),
-	# NOT relative to the AnimationPlayer itself. Using ap.get_node() directly would give
-	# wrong results (e.g. "." would resolve to the AnimationPlayer, not the root scene node).
-	var node_path_np := NodePath(track_path.get_concatenated_names())
-	var prop_path    := track_path.get_concatenated_subnames()   # e.g. "position" or "visible"
+	var res := _track_current_value(ap, anim_res, track_idx)
+	if not bool(res[0]):
+		push_warning("[MX] anim: insert key — %s" % str(res[1]))
+		return
+	var value: Variant = res[1]
+	if track_type == Animation.TYPE_BEZIER:
+		value = float(value)
 
+	# Same time already keyed → overwrite its value (undo restores the old one).
+	var existing := _key_index_at(anim_res, track_idx, current_time)
+	if existing >= 0:
+		var old_value: Variant = anim_res.track_get_key_value(track_idx, existing)
+		var setter := "bezier_track_set_key_value" if track_type == Animation.TYPE_BEZIER else "track_set_key_value"
+		undo.create_action("MX: Update Animation Key")
+		undo.add_do_method(anim_res, setter, track_idx, existing, value)
+		undo.add_undo_method(anim_res, setter, track_idx, existing, old_value)
+		undo.commit_action()
+		return
+
+	var inserter := ""
+	match track_type:
+		Animation.TYPE_VALUE:       inserter = "track_insert_key"
+		Animation.TYPE_BEZIER:      inserter = "bezier_track_insert_key"
+		Animation.TYPE_POSITION_3D: inserter = "position_track_insert_key"
+		Animation.TYPE_ROTATION_3D: inserter = "rotation_track_insert_key"
+		Animation.TYPE_SCALE_3D:    inserter = "scale_track_insert_key"
+		Animation.TYPE_BLEND_SHAPE: inserter = "blend_shape_track_insert_key"
+		_:
+			push_warning("[MX] anim: insert key not supported for %s tracks" % _track_type_label(track_type))
+			return
+	undo.create_action("MX: Insert Animation Key")
+	undo.add_do_method(anim_res, inserter, track_idx, current_time, value)
+	undo.add_undo_method(anim_res, "track_remove_key_at_time", track_idx, current_time)
+	undo.commit_action()
+
+
+## Live value for a track's target, as the key type expects: [ok, value_or_error].
+## Handles Skeleton3D bones (pos/rot/scale tracks), plain Node3D transforms, blend shapes and
+## nested property paths such as [code]position:x[/code].
+static func _track_current_value(ap: AnimationPlayer, anim: Animation, idx: int) -> Array:
+	var track_path := anim.track_get_path(idx)
+	var sub := track_path.get_concatenated_subnames()
+	# Track paths are relative to root_node (default ".." = the player's parent), not to the player.
 	var root_node: Node = ap.get_node_or_null(ap.root_node)
 	if root_node == null:
 		root_node = ap.get_parent()
 	if root_node == null:
-		push_warning("[MX] anim: insert key — cannot resolve AnimationPlayer root node")
-		return
+		return [false, "cannot resolve the AnimationPlayer root node"]
+	var target: Node = root_node.get_node_or_null(NodePath(track_path.get_concatenated_names()))
+	if target == null:
+		return [false, "node '%s' not found" % str(track_path)]
 
-	var target_node: Node = root_node.get_node_or_null(node_path_np)
-	if target_node == null:
-		push_warning("[MX] anim: insert key — node '%s' not found (root='%s')" \
-			% [str(node_path_np), str(root_node.name)])
-		return
-
-	# Use has_method("get") as a safety check; also accept Variant type != NIL.
-	# Note: get() can legitimately return null for Object-type properties, so we
-	# verify the property name exists via get_property_list() before rejecting.
-	var current_value = target_node.get(prop_path)
-	if current_value == null:
-		var has_prop := false
-		for pd: Dictionary in target_node.get_property_list():
-			if pd.get("name", "") == prop_path:
-				has_prop = true
-				break
-		if not has_prop:
-			push_warning("[MX] anim: insert key — property '%s' not found on %s" \
-				% [prop_path, target_node.name])
-			return
-
-
-	match track_type:
-		Animation.TYPE_VALUE:
-			undo.create_action("MX: Insert Value Key")
-			undo.add_do_method(anim_res, "track_insert_key", track_idx, current_time, current_value, 1.0)
-			undo.add_undo_method(anim_res, "track_remove_key_at_time", track_idx, current_time)
-			undo.commit_action()
-
-		Animation.TYPE_BEZIER:
-			undo.create_action("MX: Insert Bezier Key")
-			undo.add_do_method(anim_res, "bezier_track_insert_key", track_idx, current_time, float(current_value))
-			undo.add_undo_method(anim_res, "track_remove_key_at_time", track_idx, current_time)
-			undo.commit_action()
-
-		Animation.TYPE_ROTATION_3D:
-			undo.create_action("MX: Insert Rotation Key")
-			undo.add_do_method(anim_res, "rotation_track_insert_key", track_idx, current_time, current_value)
-			undo.add_undo_method(anim_res, "track_remove_key_at_time", track_idx, current_time)
-			undo.commit_action()
-
-		Animation.TYPE_POSITION_3D:
-			undo.create_action("MX: Insert Position Key")
-			undo.add_do_method(anim_res, "position_track_insert_key", track_idx, current_time, current_value)
-			undo.add_undo_method(anim_res, "track_remove_key_at_time", track_idx, current_time)
-			undo.commit_action()
-
-		Animation.TYPE_SCALE_3D:
-			undo.create_action("MX: Insert Scale Key")
-			undo.add_do_method(anim_res, "scale_track_insert_key", track_idx, current_time, current_value)
-			undo.add_undo_method(anim_res, "track_remove_key_at_time", track_idx, current_time)
-			undo.commit_action()
-
+	var type := anim.track_get_type(idx)
+	match type:
+		Animation.TYPE_POSITION_3D, Animation.TYPE_ROTATION_3D, Animation.TYPE_SCALE_3D:
+			if target is Skeleton3D and not sub.is_empty():
+				var sk := target as Skeleton3D
+				var bone := sk.find_bone(sub)
+				if bone < 0:
+					return [false, "bone '%s' not found" % sub]
+				match type:
+					Animation.TYPE_POSITION_3D: return [true, sk.get_bone_pose_position(bone)]
+					Animation.TYPE_ROTATION_3D: return [true, sk.get_bone_pose_rotation(bone)]
+					_: return [true, sk.get_bone_pose_scale(bone)]
+			if target is Node3D:
+				var n3 := target as Node3D
+				match type:
+					Animation.TYPE_POSITION_3D: return [true, n3.position]
+					Animation.TYPE_ROTATION_3D: return [true, n3.quaternion]
+					_: return [true, n3.scale]
+			return [false, "'%s' is not a Node3D" % target.name]
+		Animation.TYPE_BLEND_SHAPE:
+			if target is MeshInstance3D:
+				var mi := target as MeshInstance3D
+				var bs := mi.find_blend_shape_by_name(sub)
+				if bs < 0:
+					return [false, "blend shape '%s' not found" % sub]
+				return [true, mi.get_blend_shape_value(bs)]
+			return [false, "'%s' is not a MeshInstance3D" % target.name]
 		_:
-			push_warning("[MX] anim: insert key not supported for track type %d" % track_type)
+			if sub.is_empty():
+				return [false, "track has no property"]
+			var v: Variant = target.get_indexed(NodePath(sub))
+			if v == null:
+				var head := sub.get_slice(":", 0)
+				var found := false
+				for pd: Dictionary in target.get_property_list():
+					if str(pd.get("name", "")) == head:
+						found = true
+						break
+				if not found:
+					return [false, "property '%s' not found on %s" % [sub, target.name]]
+			return [true, v]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  Track selection (synced with the Animation panel rows)
+# ═══════════════════════════════════════════════════════════════════════════
+
+static func _track_type_label(type: int) -> String:
+	return TRACK_TYPE_LABELS[type] if type >= 0 and type < TRACK_TYPE_LABELS.size() else "Track"
+
+
+static func _select_track(editor: EditorInterface, ap: AnimationPlayer, context: Dictionary, idx: int) -> void:
+	var anim_name := _resolve_anim(ap, context, editor)
+	if not ap.has_animation(anim_name):
+		return
+	var anim := ap.get_animation(anim_name)
+	var count := anim.get_track_count()
+	if count <= 0:
+		return
+	_selected_track = clampi(idx, 0, count - 1)
+	_focus_track_row(editor, anim, _selected_track)
+
+
+## Track-editor rows paired with their track index: [[row, track_idx], …] in row order.
+## Each row's tooltip is its track path; same-path rows (pos/rot/scale of one bone) keep track order.
+static func _track_rows(editor: EditorInterface, anim: Animation) -> Array:
+	var ae := _get_anim_editor_node(editor)
+	if ae == null:
+		return []
+	var te := _find_node_by_class(ae, _TRACK_EDITOR_CLASS, 20)
+	if te == null:
+		return []
+	var edits: Array = []
+	_collect_class(te, _TRACK_EDIT_CLASS, edits, 40)
+	var by_path := {}
+	for i in range(anim.get_track_count()):
+		var p := str(anim.track_get_path(i))
+		if not by_path.has(p):
+			by_path[p] = []
+		by_path[p].append(i)
+	var out: Array = []
+	for e in edits:
+		var row := e as Control
+		var tip := row.get_tooltip(Vector2(minf(120.0, row.size.x * 0.5), row.size.y * 0.5))
+		var queue: Array = by_path.get(tip, [])
+		if queue.is_empty():
+			continue
+		out.append([row, queue.pop_front()])
+	return out
+
+
+static func _focus_track_row(editor: EditorInterface, anim: Animation, idx: int) -> void:
+	for pair in _track_rows(editor, anim):
+		if int(pair[1]) != idx:
+			continue
+		var row := pair[0] as Control
+		if not row.is_visible_in_tree():
+			return
+		row.grab_focus()
+		var p := row.get_parent()
+		while p != null and not (p is ScrollContainer):
+			p = p.get_parent()
+		if p != null:
+			(p as ScrollContainer).ensure_control_visible(row)
+		row.queue_redraw()
+		return
+
+
+## Track index of the focused Animation-panel row, or -1 when focus is elsewhere.
+static func _focused_track_index(editor: EditorInterface, anim: Animation) -> int:
+	var base := editor.get_base_control()
+	if base == null:
+		return -1
+	var focus := base.get_viewport().gui_get_focus_owner()
+	if focus == null or focus.get_class() != _TRACK_EDIT_CLASS:
+		return -1
+	var sig := "%d:%d" % [anim.get_instance_id(), anim.get_track_count()]
+	if sig != _row_cache_sig:
+		_row_cache.clear()
+		_row_cache_sig = sig
+	var fid := focus.get_instance_id()
+	if not _row_cache.has(fid):
+		_row_cache.clear()
+		for pair in _track_rows(editor, anim):
+			_row_cache[(pair[0] as Object).get_instance_id()] = int(pair[1])
+	return int(_row_cache.get(fid, -1))
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  Key navigation / delete
+# ═══════════════════════════════════════════════════════════════════════════
+
+static func _key_index_at(anim: Animation, track: int, time: float) -> int:
+	if track < 0 or track >= anim.get_track_count():
+		return -1
+	for k in range(anim.track_get_key_count(track)):
+		if absf(anim.track_get_key_time(track, k) - time) <= KEY_TIME_EPS:
+			return k
+	return -1
+
+
+## Moves the cursor to the previous / next key on the selected track (all tracks when it has none).
+static func _jump_to_key(editor: EditorInterface, ap: AnimationPlayer, context: Dictionary, forward: bool) -> void:
+	var anim_name := _resolve_anim(ap, context, editor)
+	if not ap.has_animation(anim_name):
+		return
+	var anim := ap.get_animation(anim_name)
+	var count := anim.get_track_count()
+	if count <= 0:
+		return
+	var tracks: Array = [clampi(_selected_track, 0, count - 1)]
+	if anim.track_get_key_count(tracks[0]) == 0:
+		tracks = range(count)
+	var pos := _read_editor_timeline_seconds(editor, ap)
+	var best := INF if forward else -INF
+	for t in tracks:
+		for k in range(anim.track_get_key_count(t)):
+			var kt := anim.track_get_key_time(t, k)
+			if forward and kt > pos + KEY_TIME_EPS and kt < best:
+				best = kt
+			elif not forward and kt < pos - KEY_TIME_EPS and kt > best:
+				best = kt
+	if is_finite(best):
+		_seek_animation(ap, anim_name, best, editor)
+
+
+func _delete_key_at_cursor(ap: AnimationPlayer, context: Dictionary, editor: EditorInterface, undo: EditorUndoRedoManager) -> void:
+	var anim_name := _resolve_anim(ap, context, editor)
+	if not ap.has_animation(anim_name):
+		return
+	var anim := ap.get_animation(anim_name)
+	var count := anim.get_track_count()
+	if count <= 0:
+		return
+	var track := clampi(_selected_track, 0, count - 1)
+	var k := _key_index_at(anim, track, _read_editor_timeline_seconds(editor, ap))
+	if k < 0:
+		return
+	var time := anim.track_get_key_time(track, k)
+	undo.create_action("MX: Delete Animation Key")
+	undo.add_do_method(anim, "track_remove_key", track, k)
+	undo.add_undo_method(anim, "track_insert_key", track, time,
+		anim.track_get_key_value(track, k), anim.track_get_key_transition(track, k))
+	undo.commit_action()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1003,3 +1236,12 @@ static func _find_node_by_class(node: Node, target_class: String, max_depth: int
 		if r != null:
 			return r
 	return null
+
+
+static func _collect_class(node: Node, cls: String, out: Array, depth: int) -> void:
+	if depth <= 0:
+		return
+	if node.get_class() == cls:
+		out.append(node)
+	for c in node.get_children():
+		_collect_class(c, cls, out, depth - 1)

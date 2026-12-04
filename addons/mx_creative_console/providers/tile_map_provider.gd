@@ -1,38 +1,21 @@
 extends MXOptionProvider
 class_name MXTileMapProvider
-## TileMap / TileMapLayer: executes editor actions using only
-## **Editor → Editor Settings → Shortcuts** paths (the docs' *Editor setting* column).
+## TileMap / TileMapLayer provider.
 ##
-## TileMap editor (bottom panel): [url]https://docs.godotengine.org/en/stable/tutorials/2d/using_tilemaps.html#opening-the-tilemap-editor[/url]
+## v2: instead of replaying keyboard shortcuts (which only reach the TileMap plugin when the 2D canvas has
+## focus and is in Select mode) and guessing buttons by icon, this reads and drives the **real TileMap editor
+## toolbar** of the bottom panel. The toolbar differs per tab:
 ##
-## Reference: https://docs.godotengine.org/en/stable/tutorials/editor/default_key_mapping.html#tilemap-editor
+##   Tiles / Patterns : [Select Paint Line Rect Bucket] [Picker Eraser (rot/flip) Contiguous Random Scatter]
+##   Terrains         : [Paint Line Rect Bucket]        [Picker Eraser Contiguous]
 ##
-## | Action name | Editor setting |
-## | Select | tiles_editor/selection_tool |
-## | Cut Selection | tiles_editor/cut |
-## | Copy Selection | tiles_editor/copy |
-## | Paste Selection | tiles_editor/paste |
-## | Delete Selection | tiles_editor/delete |
-## | Cancel | tiles_editor/cancel |
-## | Paint | tiles_editor/paint_tool |
-## | Line | tiles_editor/line_tool |
-## | Rect | tiles_editor/rect_tool |
-## | Bucket | tiles_editor/bucket_tool |
-## | Picker | tiles_editor/picker |
-## | Eraser | tiles_editor/eraser |
-## | Flip Horizontally | tiles_editor/flip_tile_horizontal |
-## | Flip Vertically | tiles_editor/flip_tile_vertical |
-## | Rotate Left | tiles_editor/rotate_tile_left |
-## | Rotate Right | tiles_editor/rotate_tile_right |
-##
-## Previous/next layer: same editor shortcuts, but not listed in that manual table;
-## the engine registers them as [code]tiles_editor/select_previous_layer[/code] and
-## [code]tiles_editor/select_next_layer[/code] (default PgUp / PgDown).
+## The editor keeps one set of controls per plugin and hides (visible=false) the ones of inactive tabs, so we
+## only consider boxes whose own [member CanvasItem.visible] is true. Layout (Godot 4.6/4.7):
+##   TileMapLayerEditor > GridContainer > FlowContainer(toolbar) > [PanelContainer>TabBar, tools, settings,
+##   (sep), tools, settings, Control, layer box (OptionButton, prev, next), ...]
+## If the UI cannot be found, actions fall back to the editor shortcuts.
 
 const GRP := "TileMap"
-
-## Same constant as [MXEditorSnapStateHelper]: editor icons used to compare with [member Button.icon].
-const _ED_ICONS := &"EditorIcons"
 
 const ID_SELECT := "mx.tilemap.tool_select"
 const ID_PAINT := "mx.tilemap.tool_paint"
@@ -41,7 +24,6 @@ const ID_RECT := "mx.tilemap.tool_rect"
 const ID_BUCKET := "mx.tilemap.tool_bucket"
 const ID_PICKER := "mx.tilemap.tool_picker"
 const ID_ERASER := "mx.tilemap.tool_eraser"
-## There is no tiles_editor/* shortcut; toggles the "Place Random Tile" button (theme RandomNumberGenerator icon).
 const ID_TOGGLE_RANDOM_TILE := "mx.tilemap.toggle_random_tile"
 const ID_ROTATE := "mx.tilemap.rotate"
 const ID_ROT_L := "mx.tilemap.rotate_left"
@@ -53,15 +35,8 @@ const ID_NEXT_LAYER := "mx.tilemap.next_layer"
 const ID_TILE_SCROLL := "mx.tilemap.tile_scroll"
 const ID_RANDOM_SCATTER := "mx.tilemap.random_scatter"
 
-## Doc: Select
+## Editor shortcut paths (Editor Settings > Shortcuts) used only as fallback.
 const ES_TILEMAP_SELECTION_TOOL := "tiles_editor/selection_tool"
-## Docs: Cut / Copy / Paste / Delete / Cancel (exposed in case they are later wired into the bridge)
-const ES_TILEMAP_CUT := "tiles_editor/cut"
-const ES_TILEMAP_COPY := "tiles_editor/copy"
-const ES_TILEMAP_PASTE := "tiles_editor/paste"
-const ES_TILEMAP_DELETE := "tiles_editor/delete"
-const ES_TILEMAP_CANCEL := "tiles_editor/cancel"
-## Doc: Paint … Rotate Right
 const ES_TILEMAP_PAINT_TOOL := "tiles_editor/paint_tool"
 const ES_TILEMAP_LINE_TOOL := "tiles_editor/line_tool"
 const ES_TILEMAP_RECT_TOOL := "tiles_editor/rect_tool"
@@ -72,56 +47,27 @@ const ES_TILEMAP_FLIP_TILE_HORIZONTAL := "tiles_editor/flip_tile_horizontal"
 const ES_TILEMAP_FLIP_TILE_VERTICAL := "tiles_editor/flip_tile_vertical"
 const ES_TILEMAP_ROTATE_TILE_LEFT := "tiles_editor/rotate_tile_left"
 const ES_TILEMAP_ROTATE_TILE_RIGHT := "tiles_editor/rotate_tile_right"
-## Engine-level (editor shortcuts); not in the TileMap table from the manual linked above.
 const ES_TILEMAP_SELECT_PREVIOUS_LAYER := "tiles_editor/select_previous_layer"
 const ES_TILEMAP_SELECT_NEXT_LAYER := "tiles_editor/select_next_layer"
 
-## Toolbar sync: same dictionary as the docs' *Editor setting* column.
-const _TOOL_TO_SHORTCUT := {
-	"select": ES_TILEMAP_SELECTION_TOOL,
-	"paint": ES_TILEMAP_PAINT_TOOL,
-	"line": ES_TILEMAP_LINE_TOOL,
-	"rect": ES_TILEMAP_RECT_TOOL,
-	"bucket": ES_TILEMAP_BUCKET_TOOL,
-	"picker": ES_TILEMAP_PICKER,
-	"eraser": ES_TILEMAP_ERASER,
-}
+const _TOOLS_5 := ["select", "paint", "line", "rect", "bucket"]
+const _TOOLS_4 := ["paint", "line", "rect", "bucket"]
+const _EXCLUSIVE := ["select", "paint", "line", "rect", "bucket"]
 
-## Names in [code]EditorIcons[/code] (editor TileMap toolbar; more reliable than [Shortcut] on the button).
-## [code]ToolSelect[/code] = exclusive "Selection" tool ([code]tiles_editor/selection_tool[/code]).
-const _TM_TOOLBAR_ICONS := {
-	"select": "ToolSelect",
-	"paint": "Edit",
-	"line": "Line",
-	"rect": "Rectangle",
-	"bucket": "Bucket",
-	"picker": "ColorPick",
-	"eraser": "Eraser",
-}
-
-## Exclusive tool order (only one pressed in the native [ButtonGroup]).
-const _TM_EXCLUSIVE_TOOLS := ["select", "paint", "line", "rect", "bucket"]
-
-## Single [code]print[/code] in console when toolbar signature changes (state of all buttons).
-const MX_LOG_TILEMAP_TOOLBAR_CHANGES := true
-
-## Last logged signature (avoids spam; message includes all flags in one line).
-static var _tm_last_toolbar_log_sig: String = ""
+## Cached [code]TileMapLayerEditor[/code] node (searching the whole editor tree every poll would be wasteful).
+static var _ed_cache: Node = null
 
 
 func _init() -> void:
 	priority = 18
 
 
-## Layer for snapshot/poll: selection first; if there is no selected [TileMapLayer] in 2D, use first layer in opened scene.
+# ───────────────────────────── layer resolution ─────────────────────────────
+
 static func resolve_tilemap_layer(editor: EditorInterface, selected_nodes: Array) -> TileMapLayer:
 	var layer := _first_tilemap_layer(selected_nodes)
 	if layer != null:
 		return layer
-	return _first_tilemap_layer_in_edited_scene(editor)
-
-
-static func _first_tilemap_layer_in_edited_scene(editor: EditorInterface) -> TileMapLayer:
 	var root := editor.get_edited_scene_root()
 	if root == null:
 		return null
@@ -135,44 +81,11 @@ static func _find_first_tilemap_layer_depth_first(n: Node) -> TileMapLayer:
 		var layers := _collect_tilemap_layers(n as TileMap)
 		if not layers.is_empty():
 			return layers[0]
-	# include_internal=true to cover internal children (e.g. TileMapLayer under legacy TileMap).
 	for c in n.get_children(true):
 		var f := _find_first_tilemap_layer_depth_first(c)
 		if f != null:
 			return f
 	return null
-
-
-## Merge into [MXContextBus] [code]build_context[/code] return value.
-static func extend_context(editor: EditorInterface, main_screen: String, selected_nodes: Array, full_ui_poll: bool = true) -> Dictionary:
-	if not screen_allows_tilemap(main_screen):
-		return {"has_tilemap": false, "tilemap_snapshot": null}
-	var layer := resolve_tilemap_layer(editor, selected_nodes)
-	if layer == null:
-		return {"has_tilemap": false, "tilemap_snapshot": null}
-	var snap = null
-	if full_ui_poll:
-		snap = _build_snapshot(layer, editor)
-	return {
-		"has_tilemap": true,
-		"tilemap_snapshot": snap,
-	}
-
-
-static func screen_allows_tilemap(main_screen: String) -> bool:
-	var s := main_screen.strip_edges()
-	if s.is_empty():
-		return true
-	var sl := s.to_lower()
-	if sl.contains("script") or sl.contains("código"):
-		return false
-	if sl == "game" or sl.contains("juego"):
-		return false
-	## Pure 3D viewport (English/localized name usually contains "3d" without "2d").
-	if sl.contains("3d") and not sl.contains("2d"):
-		return false
-	## Do not require a "2d" substring: in translations the tab may not contain it and TileMap context disappears.
-	return true
 
 
 static func _first_tilemap_layer(nodes: Array) -> TileMapLayer:
@@ -186,574 +99,303 @@ static func _first_tilemap_layer(nodes: Array) -> TileMapLayer:
 	return null
 
 
+## Legacy [TileMap] layers are *internal* children (include_internal=true).
 static func _collect_tilemap_layers(tm: TileMap) -> Array[TileMapLayer]:
 	var out: Array[TileMapLayer] = []
-	# include_internal=true: in Godot 4.2+ TileMapLayer nodes are internal children of legacy TileMap.
 	for c in tm.get_children(true):
 		if c is TileMapLayer:
 			out.append(c as TileMapLayer)
 	return out
 
 
+static func screen_allows_tilemap(main_screen: String) -> bool:
+	var s := main_screen.strip_edges()
+	if s.is_empty():
+		return true
+	var sl := s.to_lower()
+	if sl.contains("script") or sl.contains("código"):
+		return false
+	if sl == "game" or sl.contains("juego"):
+		return false
+	if sl.contains("3d") and not sl.contains("2d"):
+		return false
+	return true
+
+
+static func extend_context(editor: EditorInterface, main_screen: String, selected_nodes: Array, full_ui_poll: bool = true) -> Dictionary:
+	if not screen_allows_tilemap(main_screen):
+		return {"has_tilemap": false, "tilemap_snapshot": null}
+	var layer := resolve_tilemap_layer(editor, selected_nodes)
+	if layer == null:
+		return {"has_tilemap": false, "tilemap_snapshot": null}
+	var snap = null
+	if full_ui_poll:
+		snap = _build_snapshot(layer, editor)
+	return {"has_tilemap": true, "tilemap_snapshot": snap}
+
+
+# ───────────────────────────── editor UI discovery ──────────────────────────
+
+static func _find_by_class(n: Node, cls: String) -> Node:
+	if n.get_class() == cls:
+		return n
+	for c in n.get_children():
+		var f := _find_by_class(c, cls)
+		if f != null:
+			return f
+	return null
+
+
+static func _find_first_of_type_tabbar(n: Node) -> TabBar:
+	if n is TabBar:
+		return n as TabBar
+	for c in n.get_children():
+		var f := _find_first_of_type_tabbar(c)
+		if f != null:
+			return f
+	return null
+
+
+static func _tm_editor(editor: EditorInterface) -> Node:
+	if _ed_cache != null and is_instance_valid(_ed_cache) and _ed_cache.is_inside_tree():
+		return _ed_cache
+	_ed_cache = null
+	var base := editor.get_base_control()
+	if base == null:
+		return null
+	_ed_cache = _find_by_class(base, "TileMapLayerEditor")
+	return _ed_cache
+
+
+static func _direct_buttons(box: Node) -> Array[Button]:
+	var out: Array[Button] = []
+	for c in box.get_children():
+		if c is Button and not (c is CheckBox) and not (c is OptionButton) and not (c is MenuButton):
+			out.append(c as Button)
+	return out
+
+
+static func _is_tool_row(box: Node) -> bool:
+	var btns := _direct_buttons(box)
+	if btns.size() != 4 and btns.size() != 5:
+		return false
+	var g: ButtonGroup = btns[0].button_group
+	if g == null:
+		return false
+	for b in btns:
+		if not b.toggle_mode or b.button_group != g:
+			return false
+	return true
+
+
+static func _first_spinbox(n: Node) -> SpinBox:
+	if n is SpinBox:
+		return n as SpinBox
+	for c in n.get_children():
+		var f := _first_spinbox(c)
+		if f != null:
+			return f
+	return null
+
+
+## Reads the live toolbar of the ACTIVE tab. Empty dictionary when the editor UI is not found.
+## Keys: tab (int), tabs (int), tools:{key:Button}, tool_keys, picker, eraser, random, rot_l, rot_r, flip_h,
+## flip_v, scatter (SpinBox), layer_option, layer_prev, layer_next, tabbar, root.
+static func _read_ui(editor: EditorInterface) -> Dictionary:
+	var root := _tm_editor(editor)
+	if root == null:
+		return {}
+	var tabbar := _find_first_of_type_tabbar(root)
+	if tabbar == null:
+		return {}
+	var flow: Node = tabbar.get_parent()
+	while flow != null and not (flow is FlowContainer):
+		flow = flow.get_parent()
+	if flow == null:
+		return {}
+	var ui := {"root": root, "tabbar": tabbar, "tab": tabbar.current_tab, "tabs": tabbar.tab_count}
+	var tools_row: Node = null
+	var settings: Node = null
+	for c in flow.get_children():
+		if not (c is BoxContainer):
+			continue
+		var box := c as BoxContainer
+		# Layer box: contains the OptionButton + prev/next buttons.
+		var opt: OptionButton = null
+		for cc in box.get_children():
+			if cc is OptionButton:
+				opt = cc as OptionButton
+		if opt != null:
+			var lb := _direct_buttons(box)
+			ui["layer_option"] = opt
+			if lb.size() >= 2:
+				ui["layer_prev"] = lb[0]
+				ui["layer_next"] = lb[1]
+			continue
+		if not box.visible:
+			continue
+		if tools_row == null and _is_tool_row(box):
+			tools_row = box
+		elif tools_row != null and settings == null:
+			settings = box
+	if tools_row == null:
+		return {}
+	var tb := _direct_buttons(tools_row)
+	var keys: Array = _TOOLS_5 if tb.size() == 5 else _TOOLS_4
+	var tools := {}
+	for i in tb.size():
+		tools[keys[i]] = tb[i]
+	ui["tools"] = tools
+	ui["terrains"] = tb.size() == 4
+	if settings != null:
+		var sb := _direct_buttons(settings)
+		# Order created by the engine: Picker, Eraser, [Random tile — Tiles/Patterns only].
+		if sb.size() > 0:
+			ui["picker"] = sb[0]
+		if sb.size() > 1:
+			ui["eraser"] = sb[1]
+		if sb.size() > 2 and sb[2].toggle_mode:
+			ui["random"] = sb[2]
+		for c in settings.get_children():
+			if c is BoxContainer:
+				var tbtn := _direct_buttons(c)
+				if tbtn.size() == 4 and not tbtn[0].toggle_mode:
+					ui["rot_l"] = tbtn[0]
+					ui["rot_r"] = tbtn[1]
+					ui["flip_h"] = tbtn[2]
+					ui["flip_v"] = tbtn[3]
+		var sp := _first_spinbox(settings)
+		if sp != null:
+			ui["scatter"] = sp
+	return ui
+
+
+static func _usable(b: BaseButton) -> bool:
+	return b != null and is_instance_valid(b) and not b.disabled and b.visible
+
+
+## Emulates a real click on [param b] (toggled + pressed, same order as the engine).
+static func _click(b: BaseButton) -> bool:
+	if not _usable(b):
+		return false
+	if b.toggle_mode:
+		if b.button_group != null:
+			b.button_pressed = true
+		else:
+			b.button_pressed = not b.button_pressed
+	b.pressed.emit()
+	return true
+
+
+# ───────────────────────────── snapshot ─────────────────────────────────────
+
+static func _toolbar_from_ui(ui: Dictionary) -> Dictionary:
+	var out := {}
+	for k in _EXCLUSIVE:
+		out[k] = false
+	out["picker"] = false
+	out["eraser"] = false
+	out["random_tile"] = false
+	var av := {}
+	for k in ["select", "paint", "line", "rect", "bucket", "picker", "eraser", "random_tile",
+			"rotate_left", "rotate_right", "flip_h", "flip_v", "scatter"]:
+		av["avail_" + k] = false
+	if not ui.is_empty():
+		var tools: Dictionary = ui["tools"]
+		for k in tools.keys():
+			var b: Button = tools[k]
+			out[k] = b.button_pressed
+			av["avail_" + k] = not b.disabled
+		var picker: Button = ui.get("picker")
+		var eraser: Button = ui.get("eraser")
+		var rnd: Button = ui.get("random")
+		# In Select mode the engine hides picker/eraser/random: they are not usable then.
+		if picker != null:
+			out["picker"] = picker.button_pressed and picker.visible
+			av["avail_picker"] = picker.visible and not picker.disabled
+		if eraser != null:
+			out["eraser"] = eraser.button_pressed and eraser.visible
+			av["avail_eraser"] = eraser.visible and not eraser.disabled
+		if rnd != null:
+			out["random_tile"] = rnd.button_pressed and rnd.visible
+			av["avail_random_tile"] = rnd.visible and not rnd.disabled
+		for pair in [["rot_l", "rotate_left"], ["rot_r", "rotate_right"], ["flip_h", "flip_h"], ["flip_v", "flip_v"]]:
+			var tb: Button = ui.get(pair[0])
+			av["avail_" + pair[1]] = tb != null and not tb.disabled and tb.visible
+		av["avail_scatter"] = ui.has("scatter") and ui.has("random") and bool(out["random_tile"])
+		av["tab_patterns"] = int(ui["tab"]) == 1 and not bool(ui["terrains"])
+		av["tab_terrains"] = bool(ui["terrains"])
+	else:
+		av["tab_patterns"] = false
+		av["tab_terrains"] = false
+	out.merge(av)
+	return out
+
 
 static func _build_snapshot(layer: TileMapLayer, editor: EditorInterface) -> Dictionary:
-	var parent := layer.get_parent()
-	var layers: Array[TileMapLayer] = []
-	if parent:
-		for c in parent.get_children():
-			if c is TileMapLayer:
-				layers.append(c)
-	var idx := layers.find(layer)
-	if idx < 0:
-		idx = 0
-	var names: Array = []
-	for L in layers:
-		names.append(L.name)
-	var meta: Dictionary = _tilemap_toolbar_state_with_meta(editor)
-	var toolbar: Dictionary = meta["toolbar"] as Dictionary
-	var active := _derive_exclusive_tool_from_toolbar(toolbar)
-	if active == "unknown":
+	var ui := _read_ui(editor)
+	var toolbar := _toolbar_from_ui(ui)
+	var active := "unknown"
+	for k in _EXCLUSIVE:
+		if bool(toolbar.get(k, false)):
+			active = k
+			break
+	if active == "unknown" and ui.is_empty():
 		active = _detect_active_tool_via_shortcuts(editor)
-	var scatter: float = _read_random_scatter_value(editor)
-	_log_tilemap_toolbar_if_changed(
-		toolbar, active, scatter, meta.get("bar") as Node, bool(meta.get("used_native", false)))
 
+	# Layers: the editor's own layer selector is the source of truth (works for legacy TileMap, where the
+	# layers are internal children and `get_children()` without include_internal returns nothing).
+	var names: Array = []
+	var idx := 0
+	var opt: OptionButton = ui.get("layer_option")
+	var parent := layer.get_parent()
+	if opt != null and opt.visible and opt.item_count > 0:
+		for i in opt.item_count:
+			names.append(opt.get_item_text(i))
+		idx = clampi(opt.selected, 0, opt.item_count - 1)
+	else:
+		var layers: Array[TileMapLayer] = []
+		if parent is TileMap:
+			layers = _collect_tilemap_layers(parent as TileMap)
+		elif parent:
+			for c in parent.get_children():
+				if c is TileMapLayer:
+					layers.append(c)
+		for L in layers:
+			names.append(L.name)
+		idx = maxi(0, layers.find(layer))
+
+	var sp: SpinBox = ui.get("scatter")
 	return {
 		"path": str(layer.get_path()),
 		"tilemap_path": str(parent.get_path()) if parent else "",
 		"current_layer": idx,
-		"layer_count": layers.size(),
+		"layer_count": names.size(),
 		"layer_names": names,
 		"active_tool": active,
 		"toolbar": toolbar,
-		"random_scatter": scatter,
+		"random_scatter": float(sp.value) if sp != null else 0.0,
+		"tab": int(ui.get("tab", -1)),
+		"native_ui": not ui.is_empty(),
 	}
 
 
-## TileMap toolbar in bottom panel: engine assigns icons via
-## [code]tiles_bottom_panel->get_editor_theme_icon()[/code], which **does not** match by reference with
-## [code]EditorInterface.get_editor_theme().get_icon()[/code]. Smart Snap relies on [code]icon == want[/code];
-## here we read the native hierarchy (see [code]tile_map_layer_editor.cpp[/code]): one [code]HBox[/code] with
-## 5 toggles (Tiles) or 4 (Terrains) in a single [ButtonGroup], plus [code]tools_settings[/code] with picker/eraser/random.
-static func _tilemap_toolbar_state(editor: EditorInterface) -> Dictionary:
-	return _tilemap_toolbar_state_with_meta(editor)["toolbar"] as Dictionary
-
-
-static func _tilemap_toolbar_state_with_meta(editor: EditorInterface) -> Dictionary:
-	var es := editor.get_editor_settings()
-	var out := {}
-	for tool_key in _TOOL_TO_SHORTCUT.keys():
-		out[tool_key] = false
-	out["random_tile"] = false
-	var bar: Node = _tilemap_toolbar_bar_container(editor)
-	if bar != null:
-		_tm_apply_native_toolbar_snapshot(out, bar, es, editor)
-		return {"toolbar": out, "bar": bar, "used_native": true}
-	_tm_apply_toolbar_fallback_icons_and_shortcuts(editor, es, out)
-	return {"toolbar": out, "bar": null, "used_native": false}
-
-
-static func _log_tilemap_toolbar_if_changed(
-	toolbar: Dictionary, active: String, scatter: float, bar: Node, used_native: bool,
-) -> void:
-	if not MX_LOG_TILEMAP_TOOLBAR_CHANGES:
-		return
-	var keys := ["select", "paint", "line", "rect", "bucket", "picker", "eraser", "random_tile"]
-	var seg: PackedStringArray = PackedStringArray()
-	for k in keys:
-		seg.append("%s=%d" % [k, 1 if bool(toolbar.get(k, false)) else 0])
-	var sig := "|".join(seg) + "|active=%s|scatter=%.5f" % [active, scatter]
-	if sig == _tm_last_toolbar_log_sig:
-		return
-	_tm_last_toolbar_log_sig = sig
-	var src := "native_ui" if used_native else "fallback_icons"
-	var bar_p := str(bar.get_path()) if bar != null else "<no_bar>"
-
-
-static func _tm_apply_native_toolbar_snapshot(out: Dictionary, bar: Node, es: EditorSettings, editor: EditorInterface) -> void:
-	var row: Node = bar.get_child(0)
-	var ntools: int = row.get_child_count() if row != null else 0
-	var settings_diag: Node = bar.get_child(1) if bar.get_child_count() > 1 else null
-	# Exclusive tools: recursive ButtonGroup search over the full bar (handles any nesting depth)
-	_tm_apply_exclusive_tools_from_bar(out, bar)
-	# Settings (picker/eraser/random_tile): search the full bar by icon/shortcut
-	_tm_apply_tools_settings_row(out, bar, es, editor)
-
-
-## Dumps node tree for diagnostics (limited depth).
-static func _tm_dump_node_tree(n: Node, indent: String, depth: int, max_depth: int) -> void:
-	if n == null or depth > max_depth:
-		return
-	var info := ""
-	if n is BaseButton:
-		var b := n as BaseButton
-		info = " [toggle=%s pressed=%s sc=%s icon=%s]" \
-			% [str(b.toggle_mode), str(b.button_pressed),
-			   str(b.shortcut != null), str(b.icon != null)]
-	for c in n.get_children():
-		_tm_dump_node_tree(c, indent + "  ", depth + 1, max_depth)
-
-
-## Recursive search: finds the ButtonGroup with 4 or 5 members at any level under bar.
-## Replaces the version that only descended one level and failed when buttons were more deeply nested.
-static func _tm_apply_exclusive_tools_from_bar(out: Dictionary, bar: Node) -> void:
-	out["select"] = false
-	out["paint"] = false
-	out["line"] = false
-	out["rect"] = false
-	out["bucket"] = false
-
-	var all_btns: Array[BaseButton] = []
-	_tm_collect_base_buttons_depth_first(bar, all_btns)
-
-	var found_grp: ButtonGroup = null
-	for b in all_btns:
-		if b.button_group == null:
-			continue
-		var gb = b.button_group.get_buttons()
-		if gb.size() == 4 or gb.size() == 5:
-			found_grp = b.button_group
-			break
-
-	if found_grp == null:
-		return
-
-	var grp_btns = found_grp.get_buttons()
-	var nbtn: int = grp_btns.size()
-	var pressed = found_grp.get_pressed_button()
-	var idx := -1
-	if pressed != null:
-		for i in nbtn:
-			if grp_btns[i] == pressed:
-				idx = i
-				break
-	if idx < 0:
-		for i in nbtn:
-			if grp_btns[i].button_pressed:
-				idx = i
-				break
-
-	if idx < 0:
-		return
-
-	if nbtn == 5:
-		match idx:
-			0:
-				out["select"] = true
-			1:
-				out["paint"] = true
-			2:
-				out["line"] = true
-			3:
-				out["rect"] = true
-			4:
-				out["bucket"] = true
-	else:
-		match idx:
-			0:
-				out["paint"] = true
-			1:
-				out["line"] = true
-			2:
-				out["rect"] = true
-			3:
-				out["bucket"] = true
-
-
-## The engine uses [ButtonGroup]; in some builds [member BaseButton.button_pressed] does not reliably reflect exclusivity.
-## In Godot 4.x the dock may wrap buttons in an extra container: row -> wrapper -> [btns],
-## so we descend one more level when direct children are not [BaseButton].
-static func _tm_apply_exclusive_tools_from_tool_row(out: Dictionary, row: Node, ntools: int) -> void:
-	out["select"] = false
-	out["paint"] = false
-	out["line"] = false
-	out["rect"] = false
-	out["bucket"] = false
-
-	# Collect BaseButton direct children from row (allows separators/labels between buttons).
-	var btns: Array[BaseButton] = []
-	for i in ntools:
-		var ch: Node = row.get_child(i)
-		if ch is BaseButton:
-			btns.append(ch as BaseButton)
-
-	# If there are not enough direct buttons, descend one level in the first child container
-	# (structure row -> wrapper_container -> [paint, line, rect, bucket, ...]).
-	if btns.size() < 4:
-		btns.clear()
-		for i in ntools:
-			var ch: Node = row.get_child(i)
-			if not (ch is BaseButton):
-				for j in ch.get_child_count():
-					var nested: Node = ch.get_child(j)
-					if nested is BaseButton:
-						btns.append(nested as BaseButton)
-
-	var nbtn := btns.size()
-	if nbtn != 4 and nbtn != 5:
-		return
-
-	var b0 := btns[0]
-	var idx := -1
-	var grp: ButtonGroup = b0.button_group
-	if grp != null:
-		var pressed: BaseButton = grp.get_pressed_button()
-		if pressed != null:
-			for i in nbtn:
-				if btns[i] == pressed:
-					idx = i
-					break
-	if idx < 0:
-		for i in nbtn:
-			if btns[i].button_pressed:
-				idx = i
-				break
-	if idx < 0:
-		return
-	if nbtn == 5:
-		match idx:
-			0:
-				out["select"] = true
-			1:
-				out["paint"] = true
-			2:
-				out["line"] = true
-			3:
-				out["rect"] = true
-			4:
-				out["bucket"] = true
-	else:
-		## Terrains: no Select.
-		match idx:
-			0:
-				out["paint"] = true
-			1:
-				out["line"] = true
-			2:
-				out["rect"] = true
-			3:
-				out["bucket"] = true
-
-
-static func _tm_apply_tools_settings_row(out: Dictionary, settings: Node, es: EditorSettings, editor: EditorInterface) -> void:
-	if settings == null:
-		return
-	out["picker"] = false
-	out["eraser"] = false
-	out["random_tile"] = false
-
-	# Collect BaseButton (covers Button and TextureButton).
-	var base_buttons: Array[BaseButton] = []
-	_tm_collect_base_buttons_depth_first(settings, base_buttons)
-
-	var picker_sc: Shortcut = es.get_shortcut(ES_TILEMAP_PICKER) if es.has_shortcut(ES_TILEMAP_PICKER) else null
-	var eraser_sc: Shortcut = es.get_shortcut(ES_TILEMAP_ERASER) if es.has_shortcut(ES_TILEMAP_ERASER) else null
-
-
-	for b in base_buttons:
-		var sc: Shortcut = b.shortcut
-		var has_sc := sc != null
-		if has_sc:
-			if picker_sc != null and _shortcuts_equal(sc, picker_sc):
-				out["picker"] = b.button_pressed
-			if eraser_sc != null and _shortcuts_equal(sc, eraser_sc):
-				out["eraser"] = b.button_pressed
-
-	## Icon fallback: more robust if b.shortcut is null in the UI instance even when it exists in EditorSettings.
-	## Uses _tm_find_toggle_basebutton_with_icon (without pressed filter) to read real state.
-	var th := editor.get_editor_theme() if editor != null else null
-	if th != null:
-		if not out["picker"]:
-			var ic := th.get_icon("ColorPick", _ED_ICONS) if th.has_icon("ColorPick", _ED_ICONS) else null
-			if ic != null:
-				var found := _tm_find_toggle_basebutton_with_icon(settings, ic)
-				if found != null:
-					out["picker"] = found.button_pressed
-		if not out["eraser"]:
-			var ic := th.get_icon("Eraser", _ED_ICONS) if th.has_icon("Eraser", _ED_ICONS) else null
-			if ic != null:
-				var found := _tm_find_toggle_basebutton_with_icon(settings, ic)
-				if found != null:
-					out["eraser"] = found.button_pressed
-		## Random tile: identify by icon (no shortcut in the UI).
-		var rnd_ic := th.get_icon("RandomNumberGenerator", _ED_ICONS) if th.has_icon("RandomNumberGenerator", _ED_ICONS) else null
-		if rnd_ic != null:
-			var found := _tm_find_toggle_basebutton_with_icon(settings, rnd_ic)
-			if found != null:
-				out["random_tile"] = found.button_pressed
-				return
-
-	## Last resort: toggle without shortcut among all collected BaseButtons.
-	if not out["random_tile"]:
-		for b in base_buttons:
-			if b.toggle_mode and b.shortcut == null:
-				out["random_tile"] = b.button_pressed
-				break
-
-
-static func _tm_collect_buttons_depth_first(n: Node, out: Array[Button]) -> void:
-	for c in n.get_children():
-		_tm_collect_buttons_depth_first(c, out)
-	if n is Button:
-		out.append(n as Button)
-
-
-## Same as _tm_collect_buttons_depth_first but collects BaseButton (includes TextureButton).
-static func _tm_collect_base_buttons_depth_first(n: Node, out: Array[BaseButton]) -> void:
-	for c in n.get_children():
-		_tm_collect_base_buttons_depth_first(c, out)
-	if n is BaseButton:
-		out.append(n as BaseButton)
-
-
-## Finds the first BaseButton with toggle_mode and the given icon (regardless of pressed state).
-static func _tm_find_toggle_basebutton_with_icon(root: Node, want: Texture2D) -> BaseButton:
-	if root is BaseButton:
-		var b := root as BaseButton
-		if b.toggle_mode and b.icon != null and b.icon == want:
-			return b
-	for c in root.get_children():
-		var f := _tm_find_toggle_basebutton_with_icon(c, want)
-		if f != null:
-			return f
-	return null
-
-
-## Finds the first BaseButton with toggle_mode+button_pressed and the given icon.
-static func _tm_find_pressed_toggle_basebutton_with_icon(root: Node, want: Texture2D) -> BaseButton:
-	if root is BaseButton:
-		var b := root as BaseButton
-		if b.toggle_mode and b.button_pressed and b.icon != null and b.icon == want:
-			return b
-	for c in root.get_children():
-		var f := _tm_find_pressed_toggle_basebutton_with_icon(c, want)
-		if f != null:
-			return f
-	return null
-
-
-## Fallback when toolbar does not yet exist in the tree: icon ref + shortcuts (e.g. freshly opened editor).
-static func _tm_apply_toolbar_fallback_icons_and_shortcuts(
-	editor: EditorInterface, es: EditorSettings, out: Dictionary,
-) -> void:
-	var search_root: Node = editor.get_base_control()
-	if search_root == null:
-		return
-	var th := editor.get_editor_theme()
-	if th != null:
-		for tool_key in _TM_TOOLBAR_ICONS.keys():
-			var inm: String = _TM_TOOLBAR_ICONS[tool_key]
-			if not th.has_icon(inm, _ED_ICONS):
-				continue
-			var tex: Texture2D = th.get_icon(inm, _ED_ICONS)
-			if tex == null:
-				continue
-			out[tool_key] = _tm_snap_style_find_pressed_toggle_with_icon(search_root, tex) != null
-	var buttons: Array[BaseButton] = []
-	_collect_base_buttons(search_root, buttons)
-	for btn in buttons:
-		if not btn.button_pressed:
-			continue
-		var sc: Shortcut = btn.shortcut
-		if sc == null:
-			continue
-		for tool_key in _TOOL_TO_SHORTCUT.keys():
-			if bool(out.get(tool_key, false)):
-				continue
-			var spath: String = _TOOL_TO_SHORTCUT[tool_key]
-			if not es.has_shortcut(spath):
-				continue
-			var ref_sc: Shortcut = es.get_shortcut(spath)
-			if ref_sc != null and _shortcuts_equal(sc, ref_sc):
-				out[tool_key] = true
-	if th != null and th.has_icon("RandomNumberGenerator", _ED_ICONS):
-		var ic := th.get_icon("RandomNumberGenerator", _ED_ICONS)
-		if ic != null:
-			out["random_tile"] = _tm_snap_style_find_pressed_toggle_with_icon(search_root, ic) != null
-
-
-## Search roots: bottom panel lives under [code]base_control[/code]; then 2D viewport.
-static func _tilemap_search_roots(editor: EditorInterface) -> Array:
-	var a: Array = []
-	var bc := editor.get_base_control()
-	if bc != null:
-		a.append(bc)
-	var ms := editor.get_editor_main_screen()
-	if ms != null and ms != bc:
-		a.append(ms)
-	return a
-
-
-## [code]toolbar[/code] container in TileMap plugin: 2 children ([code]tilemap_tiles_tools_buttons[/code] + [code]tools_settings[/code]).
-static func _tilemap_toolbar_bar_container(editor: EditorInterface) -> Node:
-	var base := editor.get_base_control()
-	if base == null:
-		return null
-	var candidates: Array[Node] = []
-	_tm_collect_tilemap_toolbar_bars(base, candidates)
-	for bar in candidates:
-		if bar.is_visible_in_tree():
-			return bar
-	## Bottom panel sometimes does not mark hierarchy as visible even while TileMap editor is active.
-	for bar2 in candidates:
-		var row: Node = bar2.get_child(0)
-		if _tm_row_has_resolved_pressed_tool(row):
-			return bar2
-	if not candidates.is_empty():
-		return candidates[candidates.size() - 1]
-	return _tm_bar_from_random_icon_anchor(base, editor)
-
-
-static func _tm_row_has_resolved_pressed_tool(row: Node) -> bool:
-	if row == null or row.get_child_count() < 1:
-		return false
-	# Recursively search the first BaseButton with ButtonGroup
-	var all_btns: Array[BaseButton] = []
-	_tm_collect_base_buttons_depth_first(row, all_btns)
-	for b in all_btns:
-		if b.button_group != null:
-			return b.button_group.get_pressed_button() != null
-	return false
-
-
-static func _tm_collect_tilemap_toolbar_bars(n: Node, out: Array[Node]) -> void:
-	if _tm_node_is_tilemap_toolbar_bar(n):
-		out.append(n)
-	for c in n.get_children():
-		_tm_collect_tilemap_toolbar_bars(c, out)
-
-
-static func _tm_node_is_tilemap_toolbar_bar(node: Node) -> bool:
-	if node.get_child_count() != 2:
-		return false
-	var row: Node = node.get_child(0)
-	var settings: Node = node.get_child(1)
-	## Exclusive tool row: [HBoxContainer] in older builds; [FlowContainer] if dock wraps the toolbar.
-	if not _tm_is_tilemap_tool_row_container(row):
-		return false
-	if not settings is Container:
-		return false
-	var rc: int = row.get_child_count()
-	if rc != 4 and rc != 5:
-		return false
-	return _tm_row_is_uniform_tool_toggle_row(row, rc)
-
-
-static func _tm_is_tilemap_tool_row_container(row: Node) -> bool:
-	return row is BoxContainer or row is FlowContainer
-
-
-static func _tm_row_is_uniform_tool_toggle_row(row: Node, count: int) -> bool:
-	var g: ButtonGroup = null
-	for i in count:
-		var ch: Node = row.get_child(i)
-		if not ch is Button:
-			return false
-		var b := ch as Button
-		if not b.toggle_mode:
-			return false
-		if g == null:
-			g = b.button_group
-		elif b.button_group != g:
-			return false
-	return g != null
-
-
-static func _tm_bar_from_random_icon_anchor(base: Control, editor: EditorInterface) -> Node:
-	var th := editor.get_editor_theme()
-	if th == null or not th.has_icon("RandomNumberGenerator", _ED_ICONS):
-		return null
-	var want: Texture2D = th.get_icon("RandomNumberGenerator", _ED_ICONS)
-	if want == null:
-		return null
-	var rnd: Button = _tm_snap_style_find_toggle_with_icon(base, want)
-	if rnd == null:
-		return null
-	var settings_row := rnd.get_parent()
-	if settings_row == null:
-		return null
-	return settings_row.get_parent()
-
-
-## Copy of [method MXEditorSnapStateHelper._find_toggle_with_icon] criteria (no visibility filter).
-static func _tm_snap_style_find_toggle_with_icon(n: Node, want: Texture2D) -> Button:
-	if n is Button:
-		var b := n as Button
-		if b.toggle_mode and b.icon != null and b.icon == want:
-			return b
-	for c in n.get_children():
-		var f := _tm_snap_style_find_toggle_with_icon(c, want)
-		if f != null:
-			return f
-	return null
-
-
-static func _tm_snap_style_find_pressed_toggle_with_icon(n: Node, want: Texture2D) -> Button:
-	if n is Button:
-		var b := n as Button
-		if b.toggle_mode and b.button_pressed and b.icon != null and b.icon == want:
-			return b
-	for c in n.get_children():
-		var f := _tm_snap_style_find_pressed_toggle_with_icon(c, want)
-		if f != null:
-			return f
-	return null
-
-
-## Diagnostic helper: tool name by index and group size.
-static func _tool_key_from_idx(idx: int, nbtn: int) -> String:
-	if nbtn == 5:
-		var k5 := ["select", "paint", "line", "rect", "bucket"]
-		return k5[idx] if idx >= 0 and idx < k5.size() else "?"
-	var k4 := ["paint", "line", "rect", "bucket"]
-	return k4[idx] if idx >= 0 and idx < k4.size() else "?"
-
-
-## Current exclusive tool from [param toolbar] map (icons / shortcuts).
-static func _derive_exclusive_tool_from_toolbar(toolbar: Dictionary) -> String:
-	for k in _TM_EXCLUSIVE_TOOLS:
-		if bool(toolbar.get(k, false)):
-			return k
-	return "unknown"
-
-
+## Last-resort tool detection by comparing pressed buttons' shortcuts with Editor Settings shortcuts.
 static func _detect_active_tool_via_shortcuts(editor: EditorInterface) -> String:
 	var es := editor.get_editor_settings()
-	var bar: Node = _tilemap_toolbar_bar_container(editor)
-	# Try known toolbar first; if it does not work, expand to base_control
-	# (safeguard for cases where found toolbar does not directly contain exclusive buttons).
-	var roots: Array[Node] = []
-	if bar != null:
-		roots.append(bar)
-	var bc := editor.get_base_control()
-	if bc != null and bc != bar:
-		roots.append(bc)
-	for root_idx in roots.size():
-		var search_root: Node = roots[root_idx]
-		var buttons: Array[BaseButton] = []
-		_collect_base_buttons(search_root, buttons)
-		for btn in buttons:
-			if not btn.button_pressed:
-				continue
-			var sc: Shortcut = btn.shortcut
-			if sc == null:
-				continue
-			for tool_key in _TOOL_TO_SHORTCUT:
-				var path: String = _TOOL_TO_SHORTCUT[tool_key]
-				if not es.has_shortcut(path):
-					continue
-				var ref_sc: Shortcut = es.get_shortcut(path)
-				if ref_sc and _shortcuts_equal(sc, ref_sc):
-					return tool_key
+	var map := {
+		"select": ES_TILEMAP_SELECTION_TOOL, "paint": ES_TILEMAP_PAINT_TOOL, "line": ES_TILEMAP_LINE_TOOL,
+		"rect": ES_TILEMAP_RECT_TOOL, "bucket": ES_TILEMAP_BUCKET_TOOL,
+	}
+	var buttons: Array[BaseButton] = []
+	_collect_base_buttons(editor.get_base_control(), buttons)
+	for btn in buttons:
+		if not btn.button_pressed or btn.shortcut == null or not btn.is_visible_in_tree():
+			continue
+		for k in map:
+			if es.has_shortcut(map[k]) and _shortcuts_equal(btn.shortcut, es.get_shortcut(map[k])):
+				return k
 	return "unknown"
-
-
-static func _detect_active_tool(editor: EditorInterface) -> String:
-	var tb: Dictionary = _tilemap_toolbar_state(editor)
-	var ex := _derive_exclusive_tool_from_toolbar(tb)
-	if ex != "unknown":
-		return ex
-	return _detect_active_tool_via_shortcuts(editor)
 
 
 static func _collect_base_buttons(n: Node, out: Array[BaseButton]) -> void:
@@ -764,182 +406,162 @@ static func _collect_base_buttons(n: Node, out: Array[BaseButton]) -> void:
 
 
 static func _shortcuts_equal(a: Shortcut, b: Shortcut) -> bool:
-	if a == null or b == null:
-		return false
-	if a.events.size() != b.events.size():
+	if a == null or b == null or a.events.size() != b.events.size():
 		return false
 	for i in a.events.size():
-		if not _events_equal(a.events[i], b.events[i]):
+		var e1: InputEvent = a.events[i]
+		var e2: InputEvent = b.events[i]
+		if e1 is InputEventKey and e2 is InputEventKey:
+			var k1 := e1 as InputEventKey
+			var k2 := e2 as InputEventKey
+			if k1.keycode != k2.keycode or k1.physical_keycode != k2.physical_keycode \
+					or k1.ctrl_pressed != k2.ctrl_pressed or k1.alt_pressed != k2.alt_pressed \
+					or k1.shift_pressed != k2.shift_pressed or k1.meta_pressed != k2.meta_pressed:
+				return false
+		else:
 			return false
 	return true
 
 
-static func _events_equal(e1: InputEvent, e2: InputEvent) -> bool:
-	if e1.get_class() != e2.get_class():
-		return false
-	if e1 is InputEventKey and e2 is InputEventKey:
-		var k1 := e1 as InputEventKey
-		var k2 := e2 as InputEventKey
-		return k1.keycode == k2.keycode \
-			and k1.physical_keycode == k2.physical_keycode \
-			and k1.ctrl_pressed == k2.ctrl_pressed \
-			and k1.alt_pressed == k2.alt_pressed \
-			and k1.shift_pressed == k2.shift_pressed \
-			and k1.meta_pressed == k2.meta_pressed
-	if e1 is InputEventMouseButton and e2 is InputEventMouseButton:
-		var m1 := e1 as InputEventMouseButton
-		var m2 := e2 as InputEventMouseButton
-		return m1.button_index == m2.button_index
-	return false
+# ───────────────────────────── actions ──────────────────────────────────────
 
-
-## Triggers the action by reading the [Shortcut] registered in [EditorSettings] for [param editor_setting_path]
-## (e.g. [code]tiles_editor/paint_tool[/code]) and replaying its [InputEvent] with [method Input.parse_input_event]
-## - the same events the editor associated with the shortcut (user-modified bindings in Shortcuts).
 static func execute_editor_shortcut(editor: EditorInterface, editor_setting_path: String) -> bool:
 	return MXEditorShortcutHelper.execute(editor, editor_setting_path)
 
 
-static func _try_grab_focus_if_allowed(n: Node) -> void:
-	if n is Control:
-		var c := n as Control
-		if c.focus_mode != Control.FOCUS_NONE:
-			c.grab_focus()
-
-
-## Godot does not expose a shortcut for "Place Random Tile": toggle button without [Shortcut] in [code]tools_settings[/code].
-static func toggle_place_random_tile(editor: EditorInterface) -> bool:
-	_try_grab_focus_if_allowed(editor.get_editor_main_screen())
-	var b: Button = _find_random_tile_toggle_button(editor)
-	if b == null:
-		var th := editor.get_editor_theme()
-		if th == null or not th.has_icon("RandomNumberGenerator", _ED_ICONS):
-			return false
-		var want: Texture2D = th.get_icon("RandomNumberGenerator", _ED_ICONS)
-		if want == null:
-			return false
-		b = _find_tilemap_button_with_icon_roots(_tilemap_search_roots(editor), want) as Button
-	if b == null:
+## Clicks the real toolbar button; falls back to the editor shortcut if the UI is not reachable.
+static func _do_tool(editor: EditorInterface, ui_key: String, shortcut_path: String) -> bool:
+	var ui := _read_ui(editor)
+	if not ui.is_empty():
+		var b: BaseButton = null
+		if (ui["tools"] as Dictionary).has(ui_key):
+			b = (ui["tools"] as Dictionary)[ui_key]
+		elif ui.has(ui_key):
+			b = ui[ui_key]
+		if b != null:
+			return _click(b)
+		# Tool does not exist in this tab (e.g. Select in Terrains, Random tile in Terrains).
 		return false
-	_try_grab_focus_if_allowed(b)
-	b.set_pressed(!b.button_pressed)
-	return true
+	return execute_editor_shortcut(editor, shortcut_path)
 
 
-static func _find_random_tile_toggle_button(editor: EditorInterface) -> Button:
-	var bar: Node = _tilemap_toolbar_bar_container(editor)
-	if bar == null or bar.get_child_count() < 2:
-		return null
-	return _tm_find_toggle_without_shortcut(bar.get_child(1))
-
-
-static func _tm_find_toggle_without_shortcut(settings: Node) -> Button:
-	if settings == null:
-		return null
-	for i in settings.get_child_count():
-		var c: Node = settings.get_child(i)
-		if c is Button:
-			var btn := c as Button
-			if btn.toggle_mode and btn.shortcut == null:
-				return btn
-	return null
-
-
-static func _find_tilemap_button_with_icon_roots(roots: Array, want: Texture2D) -> BaseButton:
-	for r in roots:
-		if r == null:
-			continue
-		var f := _find_tilemap_button_with_icon(r, want)
-		if f != null:
-			return f
-	return null
-
-
-static func _find_tilemap_button_with_icon(n: Node, want: Texture2D) -> BaseButton:
-	if n is Button:
-		var b := n as Button
-		if b.toggle_mode and b.icon != null and b.icon == want:
-			return b
-	for c in n.get_children():
-		var found := _find_tilemap_button_with_icon(c, want)
-		if found != null:
-			return found
-	return null
-
-
-## "Scattering" SpinBox next to Place Random Tile button (native editor).
-static func _find_tilemap_scatter_spinbox(editor: EditorInterface) -> SpinBox:
-	var rnd_btn: BaseButton = _find_random_tile_toggle_button(editor)
-	if rnd_btn == null:
-		var th := editor.get_editor_theme()
-		if th == null or not th.has_icon("RandomNumberGenerator", _ED_ICONS):
-			return null
-		var want: Texture2D = th.get_icon("RandomNumberGenerator", _ED_ICONS)
-		if want == null:
-			return null
-		rnd_btn = _find_tilemap_button_with_icon_roots(_tilemap_search_roots(editor), want)
-	if rnd_btn == null:
-		return null
-	var p := rnd_btn.get_parent()
-	if p == null:
-		return null
-	for i in range(rnd_btn.get_index() + 1, p.get_child_count()):
-		var sb := _find_first_spinbox_descendant(p.get_child(i))
-		if sb != null:
-			return sb
-	return null
-
-
-static func _find_first_spinbox_descendant(n: Node) -> SpinBox:
-	if n is SpinBox:
-		return n as SpinBox
-	for ch in n.get_children():
-		var f := _find_first_spinbox_descendant(ch)
-		if f != null:
-			return f
-	return null
+static func toggle_place_random_tile(editor: EditorInterface) -> bool:
+	var ui := _read_ui(editor)
+	return _click(ui.get("random")) if not ui.is_empty() else false
 
 
 static func adjust_random_scatter(editor: EditorInterface, delta_steps: int) -> bool:
 	if delta_steps == 0:
 		return true
-	_try_grab_focus_if_allowed(editor.get_editor_main_screen())
-	var spin := _find_tilemap_scatter_spinbox(editor)
+	var ui := _read_ui(editor)
+	var spin: SpinBox = ui.get("scatter")
 	if spin == null:
 		return false
 	var step_f: float = maxf(float(spin.step), 0.001)
-	var inc: float = step_f * 15.0 * float(delta_steps)
-	spin.value = clampf(spin.value + inc, spin.min_value, spin.max_value)
+	spin.value = clampf(spin.value + step_f * 15.0 * float(delta_steps), spin.min_value, spin.max_value)
 	return true
 
 
-static func _read_random_scatter_value(editor: EditorInterface) -> float:
-	var sb := _find_tilemap_scatter_spinbox(editor)
-	if sb == null:
-		return 0.0
-	return float(sb.value)
+static func _find_nodes_of_class(n: Node, cls: String, out: Array) -> void:
+	if n.get_class() == cls:
+		out.append(n)
+	for c in n.get_children():
+		_find_nodes_of_class(c, cls, out)
 
 
-## No entry in the TileMap manual table; hardware dial -> synthetic wheel (not a [code]tiles_editor/*[/code]).
+## Dial "tile scroll". Per tab:
+##  - Terrains: selects the next/previous terrain in the terrains tree.
+##  - Patterns: selects the next/previous pattern in the patterns list.
+##  - Tiles: mouse wheel over the tile atlas view.
 static func inject_tile_palette_wheel(editor: EditorInterface, steps: int) -> void:
 	if steps == 0:
 		return
-	_try_grab_focus_if_allowed(editor.get_editor_main_screen())
-	var vp: Viewport = editor.get_base_control().get_viewport()
-	var rect := editor.get_base_control().get_global_rect()
-	var pos := Vector2(rect.position.x + rect.size.x * 0.5, rect.position.y + rect.size.y * 0.78)
-	var n: int = mini(absi(steps), 16)
+	var ui := _read_ui(editor)
+	var root: Node = ui.get("root")
+	var tab := int(ui.get("tab", 0))
+	if root != null and bool(ui.get("terrains", false)):
+		var trees: Array = []
+		_find_nodes_of_class(root, "Tree", trees)
+		for t in trees:
+			var tree := t as Tree
+			if tree.is_visible_in_tree():
+				_step_tree_selection(tree, steps)
+				return
+	elif root != null and tab == 1:
+		var lists: Array = []
+		_find_nodes_of_class(root, "ItemList", lists)
+		for l in lists:
+			var il := l as ItemList
+			if il.is_visible_in_tree() and il.item_count > 0:
+				var cur := 0
+				var sel := il.get_selected_items()
+				if sel.size() > 0:
+					cur = sel[0]
+				var nxt := clampi(cur + steps, 0, il.item_count - 1)
+				il.select(nxt)
+				il.ensure_current_is_visible()
+				il.item_selected.emit(nxt)
+				return
+	# Tiles tab: wheel over the atlas view (zoom/scroll of palette), centred on the real widget.
+	var pos: Vector2
+	var atlas: Array = []
+	if root != null:
+		_find_nodes_of_class(root, "TileAtlasView", atlas)
+	var target: Control = null
+	for a in atlas:
+		if (a as Control).is_visible_in_tree():
+			target = a
+			break
+	var base := editor.get_base_control()
+	if target != null:
+		pos = target.get_global_rect().get_center()
+	else:
+		var rect := base.get_global_rect()
+		pos = Vector2(rect.position.x + rect.size.x * 0.5, rect.position.y + rect.size.y * 0.78)
 	var sign := 1 if steps > 0 else -1
-	for _i in n:
+	for _i in mini(absi(steps), 16):
 		var ev := InputEventMouseButton.new()
 		ev.global_position = pos
-		ev.position = vp.get_mouse_position()
+		ev.position = pos
 		ev.button_index = MOUSE_BUTTON_WHEEL_UP if sign > 0 else MOUSE_BUTTON_WHEEL_DOWN
 		ev.factor = 1.0
 		ev.pressed = true
 		ev.device = -1
 		Input.parse_input_event(ev)
 
+
+static func _step_tree_selection(tree: Tree, steps: int) -> void:
+	var item := tree.get_selected()
+	if item == null:
+		item = tree.get_root()
+		if item == null:
+			return
+		item = item.get_first_child() if tree.hide_root else item
+		if item == null:
+			return
+		item.select(0)
+		return
+	var n := absi(steps)
+	for _i in n:
+		var nx: TreeItem = item.get_next_in_tree() if steps > 0 else item.get_prev_in_tree()
+		if nx == null or nx == tree.get_root():
+			break
+		item = nx
+	item.select(0)
+	tree.scroll_to_item(item)
+
+
+static func _step_layer(editor: EditorInterface, forward: bool) -> bool:
+	var ui := _read_ui(editor)
+	if not ui.is_empty():
+		var b: BaseButton = ui.get("layer_next") if forward else ui.get("layer_prev")
+		if b != null and _usable(b):
+			return _click(b)
+		return false
+	return execute_editor_shortcut(editor, ES_TILEMAP_SELECT_NEXT_LAYER if forward else ES_TILEMAP_SELECT_PREVIOUS_LAYER)
+
+
+# ───────────────────────────── options / events ─────────────────────────────
 
 func build_options(context: Dictionary) -> Array:
 	if not context.get("has_tilemap", false):
@@ -969,59 +591,55 @@ func apply_event(
 	_undo: EditorUndoRedoManager,
 ) -> bool:
 	var id := str(event.get("id", ""))
-	# Do not intercept the rest of the bridge (e.g. mx.view3d.*, particles, transform...).
 	if not id.begins_with("mx.tilemap."):
 		return false
 	var main_ms := str(context.get("main_screen", ""))
-	var allow := bool(context.get("has_tilemap", false)) or screen_allows_tilemap(main_ms)
-	if not allow:
+	if not (bool(context.get("has_tilemap", false)) or screen_allows_tilemap(main_ms)):
 		return false
 	var kind := str(event.get("kind", ""))
-	var ok := false
 	if id == ID_TILE_SCROLL:
 		if kind == "set_float" or kind == "set_int":
-			var v := int(round(float(event.get("value", 0.0))))
-			inject_tile_palette_wheel(editor, v)
-			ok = true
-	elif id == ID_RANDOM_SCATTER:
+			inject_tile_palette_wheel(editor, int(round(float(event.get("value", 0.0)))))
+			return true
+		return false
+	if id == ID_RANDOM_SCATTER:
 		if kind == "set_float" or kind == "set_int":
-			var v2 := int(round(float(event.get("value", 0.0))))
-			ok = adjust_random_scatter(editor, v2)
-	elif kind == "trigger":
-		ok = _tilemap_apply_trigger_event(id, editor)
-
-	return ok
+			return adjust_random_scatter(editor, int(round(float(event.get("value", 0.0)))))
+		return false
+	if kind == "trigger":
+		return _tilemap_apply_trigger_event(id, editor)
+	return false
 
 
 static func _tilemap_apply_trigger_event(id: String, editor: EditorInterface) -> bool:
 	match id:
 		ID_SELECT:
-			return execute_editor_shortcut(editor, ES_TILEMAP_SELECTION_TOOL)
+			return _do_tool(editor, "select", ES_TILEMAP_SELECTION_TOOL)
 		ID_PAINT:
-			return execute_editor_shortcut(editor, ES_TILEMAP_PAINT_TOOL)
+			return _do_tool(editor, "paint", ES_TILEMAP_PAINT_TOOL)
 		ID_LINE:
-			return execute_editor_shortcut(editor, ES_TILEMAP_LINE_TOOL)
+			return _do_tool(editor, "line", ES_TILEMAP_LINE_TOOL)
 		ID_RECT:
-			return execute_editor_shortcut(editor, ES_TILEMAP_RECT_TOOL)
+			return _do_tool(editor, "rect", ES_TILEMAP_RECT_TOOL)
 		ID_BUCKET:
-			return execute_editor_shortcut(editor, ES_TILEMAP_BUCKET_TOOL)
+			return _do_tool(editor, "bucket", ES_TILEMAP_BUCKET_TOOL)
 		ID_PICKER:
-			return execute_editor_shortcut(editor, ES_TILEMAP_PICKER)
+			return _do_tool(editor, "picker", ES_TILEMAP_PICKER)
 		ID_ERASER:
-			return execute_editor_shortcut(editor, ES_TILEMAP_ERASER)
+			return _do_tool(editor, "eraser", ES_TILEMAP_ERASER)
 		ID_TOGGLE_RANDOM_TILE:
 			return toggle_place_random_tile(editor)
 		ID_ROT_L:
-			return execute_editor_shortcut(editor, ES_TILEMAP_ROTATE_TILE_LEFT)
+			return _do_tool(editor, "rot_l", ES_TILEMAP_ROTATE_TILE_LEFT)
 		ID_ROT_R, ID_ROTATE:
-			return execute_editor_shortcut(editor, ES_TILEMAP_ROTATE_TILE_RIGHT)
+			return _do_tool(editor, "rot_r", ES_TILEMAP_ROTATE_TILE_RIGHT)
 		ID_FLIP_H:
-			return execute_editor_shortcut(editor, ES_TILEMAP_FLIP_TILE_HORIZONTAL)
+			return _do_tool(editor, "flip_h", ES_TILEMAP_FLIP_TILE_HORIZONTAL)
 		ID_FLIP_V:
-			return execute_editor_shortcut(editor, ES_TILEMAP_FLIP_TILE_VERTICAL)
+			return _do_tool(editor, "flip_v", ES_TILEMAP_FLIP_TILE_VERTICAL)
 		ID_PREV_LAYER:
-			return execute_editor_shortcut(editor, ES_TILEMAP_SELECT_PREVIOUS_LAYER)
+			return _step_layer(editor, false)
 		ID_NEXT_LAYER:
-			return execute_editor_shortcut(editor, ES_TILEMAP_SELECT_NEXT_LAYER)
+			return _step_layer(editor, true)
 		_:
 			return false

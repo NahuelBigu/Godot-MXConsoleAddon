@@ -3,6 +3,8 @@ extends RefCounted
 ## Builds editor context, merges options from registered providers, dispatches inbound events.
 
 const _RunHelper := preload("res://addons/mx_creative_console/core/mx_editor_run_helper.gd")
+const _InputMapProvider := preload("res://addons/mx_creative_console/providers/input_map_provider.gd")
+const _GameView := preload("res://addons/mx_creative_console/core/mx_game_view_helper.gd")
 const _TileMapProvider := preload("res://addons/mx_creative_console/providers/tile_map_provider.gd")
 const _AnimationProvider := preload("res://addons/mx_creative_console/providers/animation_provider.gd")
 ## Loaded here so this script compiles even if global load order fails.
@@ -11,6 +13,7 @@ const _SnapStateScript := preload("res://addons/mx_creative_console/core/mx_edit
 ## 3D: https://docs.godotengine.org/en/4.6/classes/class_visualinstance3d.html — set_layer_mask_value(layer 1–20).
 const RENDER_LAYER_SLOT_COUNT := 20
 
+const _BridgeIdentity := preload("res://addons/mx_creative_console/core/mx_bridge.gd")
 var _providers: Array = []
 var _snap_state_reader: RefCounted
 
@@ -43,12 +46,9 @@ func build_context(editor: EditorInterface, main_screen: String = "", full_ui_po
 	if edited and String(edited.scene_file_path) != "":
 		scene_path = edited.scene_file_path
 	var playing := editor.is_playing_scene()
-	var ts_game := Engine.time_scale
-	# Game tab speed uses the debugger path (user time scale); Engine.time_scale is the project/script multiplier.
-	# Effective simulation speed is their product. GDScript historically only exposes time_scale; some builds add get_effective_time_scale().
+	# The game may run in another process: read the Game tab speed preset (debugger path), not the editor Engine.time_scale.
+	var ts_game := _GameView.runtime_time_scale(editor) if playing else Engine.time_scale
 	var ts_effective := ts_game
-	if playing and Engine.has_method("get_effective_time_scale"):
-		ts_effective = float(Engine.call("get_effective_time_scale"))
 	var node3d_snapshot: Variant = null
 	for n in nodes:
 		if n is Node3D:
@@ -162,6 +162,10 @@ func build_context(editor: EditorInterface, main_screen: String = "", full_ui_po
 		"runtime_paused": _RunHelper.get_runtime_paused(editor) if playing else false,
 		"engine_time_scale": ts_game,
 		"runtime_time_scale_effective": ts_effective,
+		"input_actions": _InputMapProvider.list_actions(),
+		"input_runtime_ready": _InputMapProvider.runtime_ready(),
+		"input_last_ack": _InputMapProvider.last_ack(),
+		"perf": _InputMapProvider.live_perf() if playing else {},
 		"has_node3d": has_3d,
 		"has_node2d": has_2d and node2d_snapshot != null,
 		"has_particles": has_particles,
@@ -279,6 +283,14 @@ func apply_events(
 	for ev in events:
 		if typeof(ev) != TYPE_DICTIONARY:
 			continue
+		# Recheck selection after any earlier command in this batch.
+		ctx["selected_nodes"] = editor.get_selection().get_selected_nodes()
+		var edited := editor.get_edited_scene_root()
+		ctx["scene_path"] = edited.scene_file_path if edited else ""
+		if ev.has("context_token") and str(ev.context_token) != _BridgeIdentity.context_identity(ctx):
+			continue
 		for p in _providers:
 			if p.apply_event(ev, ctx, editor, undo):
 				break
+
+
