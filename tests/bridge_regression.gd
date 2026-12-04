@@ -24,7 +24,14 @@ func _run() -> void:
 	var event := {"id": "mx.transform.position_x", "kind": "set_float",
 		"value": 1.0, "relative": true, "session": service.session_id, "context_token": "test"}
 	check(service._append_events_from_body("invalid") == 400, "Invalid JSON rejected")
+	check(service.compatibility_warning.is_empty(), "No compatibility warning by default")
 	check(service._append_events_from_body(JSON.stringify({"schema": 1, "events": [event]})) == 400, "Old schema rejected")
+	check(service.compatibility_warning.contains("Logi plugin (GodotMxBridge) is outdated"), "Old plugin warning set")
+	check(not service.compatibility_warning.containsn("github"), "Warning points to the official stores")
+	var newer := BridgeService.new()
+	newer._append_events_from_body(JSON.stringify({"schema": 3, "events": [event]}))
+	check(newer.compatibility_warning.contains("Godot Asset Store"), "Newer plugin warning set")
+	newer.free()
 	check(service._append_events_from_body(JSON.stringify({"schema": 2, "events": [event]})) == 204, "Valid batch accepted")
 	check(service.take_pending_events().size() == 1, "Pending events delivered")
 	var wrong := event.duplicate()

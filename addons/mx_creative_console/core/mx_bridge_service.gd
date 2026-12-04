@@ -14,6 +14,10 @@ var _pending_events: Array = []
 var _snapshot_json := "{}"
 var session_id := "%s-%s" % [OS.get_process_id(), Time.get_ticks_usec()]
 var rejected_events := 0
+## Event schema this addon accepts; the Logi plugin (GodotMxBridge) must send the same one.
+const EVENTS_SCHEMA := 2
+## Set once a plugin with another bridge version talks to us; shown in the MX panel.
+var compatibility_warning := ""
 
 func _ready() -> void:
 	var tcp := TCPServer.new()
@@ -145,7 +149,11 @@ func _append_events_from_body(body: String) -> int:
 	if parser.parse(body) != OK:
 		return 400
 	var data: Variant = parser.data
-	if not data is Dictionary or int(data.get("schema", 0)) != 2:
+	if not data is Dictionary:
+		return 400
+	var schema := int(data.get("schema", 0))
+	if schema != EVENTS_SCHEMA:
+		_warn_version_mismatch(schema)
 		return 400
 	var events: Variant = data.get("events")
 	if not events is Array or events.is_empty() or events.size() > MAX_BATCH:
@@ -164,6 +172,17 @@ func _append_events_from_body(body: String) -> int:
 			return 400
 	_pending_events.append_array(events)
 	return 204
+
+func _warn_version_mismatch(schema: int) -> void:
+	if not compatibility_warning.is_empty():
+		return
+	if schema < EVENTS_SCHEMA:
+		compatibility_warning = ("The Logi plugin (GodotMxBridge) is outdated, so its actions are ignored. "
+			+ "Update it to 1.1.0 or newer from the Logi Marketplace in Logi Options+.")
+	else:
+		compatibility_warning = ("This addon is older than the Logi plugin (GodotMxBridge), so its actions are ignored. "
+			+ "Update the MX Creative Console addon from the Godot Asset Store.")
+	push_warning("MX Creative Console: " + compatibility_warning)
 
 func _reply(item: Dictionary, status: int, body: String = "") -> void:
 	var bytes := body.to_utf8_buffer()

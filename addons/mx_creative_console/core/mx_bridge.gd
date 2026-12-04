@@ -21,6 +21,13 @@ static func unregister_bridge_service(node: Node) -> void:
 		_bridge_service = null
 
 
+## Non-empty when the Logi plugin speaks another bridge version (see mx_bridge_service.gd).
+static func compatibility_warning() -> String:
+	if _bridge_service and "compatibility_warning" in _bridge_service:
+		return str(_bridge_service.get("compatibility_warning"))
+	return ""
+
+
 # ── Snapshot serialization helpers ───────────────────────────────────────────
 
 ## Converts any array Variant to a plain string Array, optionally padded/trimmed to [target_size].

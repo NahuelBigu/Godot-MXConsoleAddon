@@ -9,6 +9,7 @@ Update the Godot addon and the Logi plugin ([Godot-LogiActionsPlugin](https://gi
 - **InputMap gamepad:** fire any input action of the project into the running game (tap or hold), through the debugger channel and the `MXInputRuntime` autoload.
 - **Live performance metrics:** the running game reports FPS, process/physics time, memory, objects, nodes, orphans, draw calls, primitives and active physics bodies twice per second.
 - **Animation editing:** move between tracks (synced with the Animation panel rows), jump to the previous/next key, insert or update a key, and delete the key under the cursor.
+- **Version check:** if the Logi plugin and the addon speak different bridge versions, Godot shows a warning (Output and MX panel) that says which one to update, instead of silently ignoring the keys.
 - Headless regression tests (`tests/run.ps1`).
 
 ### Changed

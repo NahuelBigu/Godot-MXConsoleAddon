@@ -263,5 +263,8 @@ func apply_snapshot(context: Dictionary, options: Array) -> void:
 				lines += "  • [trigger] %s%s\n" % [lb, suffix]
 			_:
 				lines += "  • [%s] %s\n" % [t, lb]
-	lines += "\nBridge: context.json + events.json (see MXBridge)."
+	lines += "\nBridge: HTTP 127.0.0.1:17421 (v3)."
+	var warning := MXBridge.compatibility_warning()
+	if not warning.is_empty():
+		lines = "⚠ " + warning + "\n\n" + lines
 	_status.text = lines
